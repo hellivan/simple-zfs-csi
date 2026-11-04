@@ -42,6 +42,69 @@ The one realistic reason to keep it is an environment where `nsenter` is unavail
 
 ---
 
+## ADR-0046 — No kubelet `extraMounts` for pools under `/var/mnt`; keep ZFS automount; Talos workload isolation is compatible
+
+**Status:** Accepted (2026-11-04), documentation only, no code change yet · **Scope:** operator guidance for Talos nodes, chart comments, [known-pitfalls.md](known-pitfalls.md) classes 15 and 25 · **Corrects:** the `extraMounts` reasoning in ADR-0016 and ADR-0033 · **Details and evidence:** [talos-mount-namespaces.md](talos-mount-namespaces.md)
+
+### Context
+
+The storage node's MachineConfig carried a kubelet `extraMounts` entry for the
+pool path (`/var/mnt/spinning-archive`, `rbind,rshared,rw`), justified in
+ADR-0016, ADR-0033, class 15 and the chart comments by "the Talos kubelet only
+sees paths listed in `extraMounts`". Workload isolation
+(`SecurityProfileConfig.workloadIsolation: true`, default for new Talos
+clusters) is planned, and earlier the chroot mode left datasets unmounted with
+data written into the parent dataset. The question was whether the
+extraMount is needed, whether isolation breaks mount propagation or binary
+access, and whether datasets should use `canmount=noauto`.
+
+Facts (Talos v1.14.5 source, Talos v1.14 docs, live node on 2026-11-02):
+
+- Talos always binds `/var/mnt` into the kubelet (`rbind,rslave,ro`). The live
+  kubelet had every pool mount twice (built-in `master:N` and extraMount
+  `shared:N`).
+- Pod hostPath sources are resolved by containerd/runc in containerd's mount
+  namespace, not the kubelet's.
+- Isolation runs CRI containerd (and through it the kubelet and all pods) in
+  sandboxd's `CLONE_NEWNS|CLONE_NEWPID` namespace. That namespace is a copy of
+  the host's with the same shared peer groups for all mounts except `/proc`.
+  A `zfs create` inside the sandbox auto-mounted, was visible on the host, in
+  the NFS pod, csi-node and kubelet, stored data in the child dataset, and was
+  destroyed without leftovers.
+- ZFS binaries come from the host via `nsenter -t 1` (`hostPID: true`); same
+  binary inode and `zfs version` from host and sandbox.
+
+### Decisions
+
+1. **No `extraMounts` for pools mounted under `/var/mnt`.** It is redundant with
+   the built-in bind. An extraMount is only needed for pools outside the
+   built-in kubelet binds, and only if something must see them from inside the
+   kubelet container.
+2. **Workload isolation is supported** without driver changes, as long as
+   host-exec targets PID 1 with `hostPID: true`.
+3. **`hostPID: true` is a hard requirement for host-exec.** Joining the sandbox
+   mount namespace without its PID namespace breaks libzfs (class 25).
+4. **Keep ZFS automount; reject `canmount=noauto` + on-demand mounting.** Host
+   and sandbox are mount peers, so mounting "in the sandbox" gains nothing;
+   NFS exports need permanent mounts; `noauto` widens the window in which the
+   mountpoint is a plain directory of the parent dataset after boot or import.
+5. **Verify mounts before use** (planned, [future-work.md](future-work.md)):
+   check the consuming namespace's mountinfo for an fstype `zfs` mount of the
+   expected dataset at the path, in discovery after create, before `exportfs`,
+   and before the csi-node bind mount.
+6. `nsenter` stays the default host-exec mode (ADR-0016 decision unchanged).
+
+### Consequences
+
+- The extraMount can be removed from MachineConfig for `/var/mnt` pools.
+  Removal itself was not tested live; verify with the commands in
+  talos-mount-namespaces.md section 9 afterwards.
+- Not tested: a full PVC lifecycle with isolation enabled, SELinux `enforcing`.
+- A future Talos release that changes sandbox propagation would break decision 2;
+  re-check after Talos upgrades.
+
+---
+
 ## ADR-0044 — Scrubs as CRDs: `ZfsPoolScrubJob` and `ZfsPoolScrubCronJob`
 
 **Status:** Accepted and implemented (2026-10) · **Scope:** two new CRDs, operator reconcilers (replace `ScrubReconciler`'s ConfigMap pool list), Helm `maintenance.scrub` rendering, RBAC · **Supersedes:** decisions 1 and 2 of ADR-0012 (the config-file pool list and the ConfigMap-driven CronJob reconciliation). Decisions 3 to 5 of ADR-0012 stand.
@@ -901,6 +964,10 @@ With this volume set (recommended: the pool's mount root's parent, e.g.
 `/var/mnt`, same rationale/Talos `extraMounts` split as
 `toolbox.datasetMountRoot`'s docstring), `hostExec` does not need to be
 enabled on `csiNode` at all for local passthrough to work.
+
+> **Correction (2026-11, ADR-0046):** no `extraMounts` "split" is needed for
+> `/var/mnt`. The hostPath source is resolved in containerd's namespace, where
+> `/var/mnt` and its pool mounts are visible (host or sandbox, both shared).
 
 `hostExec.enabled: true` remains available and correct for operators who
 already need it for other reasons, or who prefer one mechanism over two — this
@@ -2149,6 +2216,13 @@ declared in `machine.kubelet.extraMounts` (here only `/var/mnt/spinning-archive`
 `rshared`); `/` is not — and rsharing the entire root into the kubelet is
 impractical. So `Bidirectional` either fails pod startup (non-shared source) or, as
 observed, creates the mount but leaves it trapped.
+
+> **Correction (2026-11, ADR-0046):** the `extraMounts` premise is wrong. Talos
+> always binds `/var/mnt` into the kubelet, and pod hostPath sources are resolved
+> in containerd's mount namespace, not the kubelet's. The observation above
+> stands; its exact root cause on Talos was not re-examined, and the decision
+> below is unchanged. Likewise "the pool path Talos already shares via
+> `extraMounts`" below should read "the pool path, which is shared on the host".
 
 ### Decision
 

@@ -444,10 +444,19 @@ the kubelet is impractical. So `Bidirectional` on `hostPath: /` either fails pod
 startup (non-shared source) or, as observed, creates the mount but leaves it
 trapped. There is no clean chroot fix.
 
+> **Correction (2026-11):** the `extraMounts` explanation above is wrong. Talos
+> always binds `/var/mnt` into the kubelet (`rbind,rslave,ro`), and pod
+> hostPath sources are resolved by containerd/runc in containerd's mount
+> namespace, not the kubelet's. The field observation (chroot mode left
+> datasets unmounted) stands; its exact root cause on Talos was not
+> re-examined. `nsenter` stays the default. See
+> [talos-mount-namespaces.md](talos-mount-namespaces.md) and ADR-0046.
+
 **Fix / guard — default to `nsenter`:** `nsenter -t 1 -m` enters the **host's**
 mount namespace (via `hostPID`), so `zfs create`/`zfs mount` create the mount
-**directly on the host**, under the pool path Talos already shares via
-`extraMounts`. It propagates to the NFS server pod and consumers with no `/host`
+**directly on the host**, under the pool path (shared on the host and, for
+`/var/mnt`, bound into the kubelet by Talos itself; no `extraMounts` needed).
+It propagates to the NFS server pod and consumers with no `/host`
 volume, no Bidirectional plumbing, and no whole-root rshare. All host-exec
 components (`discovery`, `csiNode`, `toolbox`; scrub follows `discovery.hostExec`)
 default to `nsenter`.
@@ -1255,6 +1264,27 @@ CronJob reconcilers.
 objects, copy the `poolChanged()` option from an existing one. A reconciler that
 reads a pool only once (such as `ZfsPoolScrubJobReconciler`) needs no watch and
 no filter.
+
+## 25. Entering a mount namespace without its PID namespace breaks `zfs` (`mounted no`, `dataset is busy`)
+
+**Symptom (observed live on Talos, 2026-11):** with
+`nsenter -t <sandboxd-pid> -m zfs ...` (sandbox mount namespace only),
+`zfs get mounted` reports `no` for mounted datasets and `zfs destroy` fails
+with `cannot destroy ...: dataset is busy`. The same commands with
+`nsenter -t <sandboxd-pid> -m -p` work.
+
+**Root cause:** libzfs reads the mount table from `/proc/self/mounts`. In the
+Talos sandbox mount namespace, `/proc` is a procfs of the sandbox's **PID**
+namespace, stacked over the host one. A process that joined only the mount
+namespace is not in that PID namespace, so `/proc/self` there does not
+describe the caller, and libzfs works from the wrong mount table.
+
+**Guard:** the driver enters PID 1 (host `/proc`) and every host-exec pod runs
+with `hostPID: true`, so `/proc/self` resolves. `hostexec.go` passes no
+`--pid`; that is correct **only** because of `hostPID`. Do not target the
+sandboxd PID, do not drop `hostPID` from host-exec pods, and add `--pid` if the
+target ever changes. When debugging by hand inside the sandbox, always use
+`-m -p`. See [talos-mount-namespaces.md](talos-mount-namespaces.md) section 5.
 
 ---
 

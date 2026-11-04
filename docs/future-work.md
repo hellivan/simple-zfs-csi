@@ -7,6 +7,27 @@ freely edited, reprioritized, or removed as they're picked up or dropped.
 
 ---
 
+## Verify dataset mounts before use
+
+**Why:** if a filesystem dataset is not actually mounted (failed automount,
+mount created in the wrong namespace, pool imported but not mounted yet), its
+mountpoint is a plain directory of the **parent** dataset. Exports, bind mounts
+and writes then silently use the parent. This happened with `chroot` host-exec
+(known-pitfalls class 15). Nothing in the driver checks `mounted` or the mount
+table today; it trusts `zfs create` auto-mount.
+
+**Candidate approach:** a helper that reads `/proc/self/mountinfo` **in the
+namespace that will use the path** and requires an entry with fstype `zfs`,
+mount point = the path and source = the expected dataset. Call it in discovery
+after `zfs create`/`clone` (with a retry/`zfs mount` fallback), in the NFS
+controller before `exportfs`, and in `csi-node` before the local-passthrough bind
+mount; fail (and surface an event/condition) instead of using the parent. Keep
+automount; see ADR-0046 and
+[talos-mount-namespaces.md](talos-mount-namespaces.md) section 6 for why
+`canmount=noauto` was rejected.
+
+---
+
 ## Reclaim space (fstrim) for NVMe-oF + filesystem volumes
 
 **Why:** zvols are created thick (`zfs create -V` without `-s`, see

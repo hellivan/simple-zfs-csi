@@ -48,6 +48,8 @@ Technical references:
   follow-up discussion baselines
 - [Kubernetes volume lifecycle facts](docs/kubernetes-volume-lifecycle-facts.md)
 - [Lifecycle protection matrix](docs/lifecycle-protection-matrix.md)
+- [Talos mount namespaces](docs/talos-mount-namespaces.md) — kubelet
+  `extraMounts`, workload isolation, mount propagation and host ZFS binaries
 
 ### Provisioning flow (PVC → mounted pod)
 

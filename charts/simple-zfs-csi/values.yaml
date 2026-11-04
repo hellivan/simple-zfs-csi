@@ -424,8 +424,7 @@ csiNode:
   # --
   # -- Set this to the same value as `toolbox.datasetMountRoot` (a parent of
   # -- the pool's mountpoint is recommended, e.g. "/var/mnt" when the pool
-  # -- mounts at "/var/mnt/spinning-archive" — see that value's docstring for
-  # -- the full rationale, including the Talos `extraMounts` split).
+  # -- mounts at "/var/mnt/spinning-archive" — see that value's docstring).
   # --
   # -- Leave empty to disable (default). With this empty AND local dataset
   # -- passthrough in use, the bind-mount fails with "special device ... does
@@ -575,29 +574,13 @@ toolbox:
   # -- "private", `mount --make-rshared <path>`, persisted via a systemd mount
   # -- unit).
   # --
-  # -- On Talos the kubelet runs in its OWN isolated mount namespace and only
-  # -- sees host paths added via `machine.kubelet.extraMounts`. You do NOT have
-  # -- to widen extraMounts to match a parent datasetMountRoot: keep the
-  # -- specific per-pool entry in MachineConfig and set datasetMountRoot to the
-  # -- parent. It still works because Talos creates the parent dir ("/var/mnt")
-  # -- in the kubelet namespace to host the "/var/mnt/spinning-archive" bind
-  # -- mount, so a hostPath at the parent recursively (rbind) picks that
-  # -- submount up, and its rshared→rslave propagation carries datasets
-  # -- provisioned later into the pod. The rest of the parent shows up empty in
-  # -- the pod (harmless). Typical split:
-  # --   # MachineConfig (per node): specific mountpoint
-  # --   machine:
-  # --     kubelet:
-  # --       extraMounts:
-  # --         - destination: /var/mnt/spinning-archive
-  # --           type: bind
-  # --           source: /var/mnt/spinning-archive
-  # --           options: [rbind, rshared, rw]   # rshared drives propagation
-  # --   # this chart (all nodes): generic parent
-  # --   toolbox: { datasetMountRoot: /var/mnt }
-  # -- (If a node has NO extraMounts entry under datasetMountRoot, its toolbox
-  # -- pod just sees an empty dir.) After changing extraMounts, apply with
-  # -- `talosctl apply-config` (expect the kubelet to restart).
+  # -- On Talos no machine.kubelet.extraMounts entry is needed for pools under
+  # -- /var/mnt: Talos always binds /var/mnt into the kubelet, and hostPath
+  # -- sources are resolved by containerd (host namespace, or the sandbox
+  # -- namespace with workload isolation; both keep the host's shared peer
+  # -- groups), so datasets provisioned later propagate into the pod. Pools
+  # -- mounted outside /var/mnt may need one. See
+  # -- docs/talos-mount-namespaces.md and design-decisions.md ADR-0045.
   # -- Leave empty to disable (default).
   datasetMountRoot: ""
   # -- Resource requests/limits.

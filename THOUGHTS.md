@@ -436,6 +436,12 @@ For the NFS pod to see a CSI-created dataset, ALL must hold:
 4. The host's pool mount is **shared (rshared)** — on Talos, established via the kubelet `extraMount` (below).
 
 ## Talos kubelet `extraMounts` — why and whether it's required
+
+> **Superseded (2026-11):** the claims below that the extraMount is required
+> are wrong for pools under `/var/mnt`. Talos always binds `/var/mnt` into the
+> kubelet, and pod hostPaths are resolved by containerd, not the kubelet. See
+> [docs/talos-mount-namespaces.md](docs/talos-mount-namespaces.md) and ADR-0046.
+> The same applies to section 7 below.
 - On normal distros the kubelet runs in the host mount namespace and `/` is already `rshared` (systemd), so hostPath + propagation just work.
 - On Talos the kubelet runs **as a container with its own mount namespace** and only sees explicitly mounted host paths. Two reasons the `extraMount` is needed:
   1. **Visibility:** hostPath volumes are wired up from the kubelet's view. `/var/mnt/tank` is not a default kubelet mount → without the `extraMount`, pods get an **empty directory**.
@@ -866,7 +872,7 @@ RunCommand(cmd)
 - **Mountpoint under /var:** Talos `/` is read-only, so `mountpoint=/tank` leaves the pool imported-but-unmounted. Use `mountpoint=/var/mnt/tank` (writable tree).
 - **Export-path identity rule:** spec.Path must resolve identically inside the CSI/agent container and the nfs container. Invariant: spec.Path == container mountPath == ZFS mountpoint property. ZFS mounts at the *property* path in whatever namespace runs the mount.
 - **Mount propagation chain (why it works):** agent `zfs create` → Bidirectional (rshared) flows out to host peer group → nfs container HostToContainer (rslave) flows in → exportfs finds the path. CSI/agent side MUST be Bidirectional (one-way HostToContainer would never flow back out); nfs side only receives.
-- **Talos kubelet extraMounts (storage nodes only):** kubelet runs in its own mount namespace; a non-default pool path needs an rbind+rshared+rw extraMount at /var/mnt/tank for both visibility (else pods get an empty dir) and propagation. Consumer nodes do NOT need it (they do a network NFS/NVMe mount). Lives in Talos MachineConfig, not the Helm chart.
+- **Talos kubelet extraMounts (storage nodes only):** kubelet runs in its own mount namespace; a non-default pool path needs an rbind+rshared+rw extraMount at /var/mnt/tank for both visibility (else pods get an empty dir) and propagation. Consumer nodes do NOT need it (they do a network NFS/NVMe mount). Lives in Talos MachineConfig, not the Helm chart. *(Superseded 2026-11: not needed for pools under `/var/mnt`, see ADR-0046.)*
 - **hostNetwork: true for data plane:** avoids CNI encapsulation tax; NVMe/TCP needs predictable kernel routing + clean reconnect on link flap. Assign non-standard metrics ports (e.g. 9881 NFS, 9882 NVMe-oF); discover via headless Service + ServiceMonitor (no hardcoded node IPs).
 - **In-kernel over user-space:** nfsd (kernel) beats NFS-Ganesha for local ZFS (no user-space context-switch tax). nvmet-tcp (kernel) over SPDK (SPDK needs exclusive flash + can't consume kernel-space zvols).
 - **configfs over nvmetcli restore:** restore tears down/rebuilds the whole target and drops all connections; writing configfs directly reconciles incrementally (only the changed subsystem), preserving live connections.
