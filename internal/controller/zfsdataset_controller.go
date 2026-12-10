@@ -191,6 +191,9 @@ func (r *ZfsDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				"CreateFailed", err.Error())
 		}
 		if err := r.applyRootOwnership(ctx, &vol, pool.Status.BaseMountPath, pool.Status.PoolName); err != nil {
+			// Seeded once and deliberately not retried (ADR-0015), so surface the
+			// failure loudly: the status below is overwritten by the next reconcile.
+			logger.Error(err, "applying dataset ownership failed; it is not retried", "dataset", full)
 			return ctrl.Result{}, r.setStatus(ctx, &vol, storagev1alpha1.DatasetPhaseError, "",
 				"OwnershipFailed", err.Error())
 		}

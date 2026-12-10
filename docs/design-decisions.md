@@ -2241,7 +2241,9 @@ exactly once immediately after the dataset is created:
    right after `create()` succeeds. It is **not** reconciled on every pass: the values
    are an initial seed, not an enforced invariant, so that a workload (or an admin)
    remaining free to re-chown files inside the share is never fought by the operator.
-   A failure sets the dataset status to `OwnershipFailed` and requeues.
+   A failure is logged at error level and sets the dataset status to `OwnershipFailed`;
+   it is **not** retried (the next reconcile finds the dataset and carries on, overwriting
+   that status), so the error log is the durable signal.
 
 5. **Executed on the host, without host binaries.** `CLI.ApplyOwnership` calls
    `chown(2)`/`chmod(2)` on the mountpoint under `CLI.HostFS` (`HostExec.FSRoot()`:

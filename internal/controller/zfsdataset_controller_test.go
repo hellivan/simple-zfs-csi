@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -17,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	storagev1alpha1 "github.com/hellivan/simple-zfs-csi/api/v1alpha1"
 	"github.com/hellivan/simple-zfs-csi/internal/zpool"
@@ -54,6 +57,7 @@ type fakeZFS struct {
 	lastCloneProps map[string]string
 	setProps       []string            // records "name property=value" for each SetProperty
 	ownership      []string            // records "mountpoint uid:gid mode" for each ApplyOwnership
+	ownershipErr   error               // returned by ApplyOwnership when set
 	origin         map[string]string   // dataset -> its current origin snapshot ("" / absent = none)
 	snapshots      map[string][]string // dataset -> its own snapshot suffixes, oldest first
 	promoted       []string            // records each dataset name passed to Promote
@@ -361,7 +365,7 @@ func (f *fakeZFS) ApplyOwnership(_ context.Context, mountpoint string, uid, gid 
 		g = strconv.FormatInt(*gid, 10)
 	}
 	f.ownership = append(f.ownership, fmt.Sprintf("%s %s:%s %s", mountpoint, u, g, mode))
-	return nil
+	return f.ownershipErr
 }
 
 // TestFakeZFSPromote_MatchesLivePoolVerification pins fakeZFS.Promote against
@@ -1381,5 +1385,55 @@ func TestZfsDatasetReconcile_ProvisionedAtIsWriteOnce(t *testing.T) {
 	}
 	if st.CreationTime == nil || st.CreationTime.Unix() == 1800000000 {
 		t.Errorf("creationTime = %v, must stay as first recorded across Error and back to Ready", st.CreationTime)
+	}
+}
+
+func TestZfsDatasetReconcile_OwnershipFailureIsLoggedAndNotRetried(t *testing.T) {
+	scheme := newTestScheme(t)
+	uid, gid := int64(1000), int64(1000)
+	vol := &storagev1alpha1.ZfsDataset{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-own-fail", Finalizers: []string{zfsDatasetFinalizer}},
+		Spec: storagev1alpha1.ZfsDatasetSpec{
+			PoolGUID:   "999",
+			Dataset:    "k8s/pvc-own-fail",
+			Type:       storagev1alpha1.DatasetTypeFilesystem,
+			Filesystem: &storagev1alpha1.FilesystemConfig{UID: &uid, GID: &gid},
+		},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(onlinePool(), vol).
+		WithStatusSubresource(&storagev1alpha1.ZfsDataset{}).
+		Build()
+
+	z := newFakeZFS()
+	z.ownershipErr = errors.New("chown: operation not permitted")
+	r := &ZfsDatasetReconciler{Client: c, Scheme: scheme, NodeName: "node-a", ZFS: z}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "pvc-own-fail"}}
+
+	var logged []string
+	ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) {
+		logged = append(logged, args)
+	}, funcr.Options{}))
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 1: must not return the ownership error (no retry), got %v", err)
+	}
+	var got storagev1alpha1.ZfsDataset
+	if err := c.Get(ctx, client.ObjectKey{Name: "pvc-own-fail"}, &got); err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	if got.Status.Phase != storagev1alpha1.DatasetPhaseError {
+		t.Errorf("phase = %q, want Error", got.Status.Phase)
+	}
+	if !strings.Contains(strings.Join(logged, "\n"), "chown: operation not permitted") {
+		t.Errorf("ownership failure was not logged as an error; logged: %v", logged)
+	}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 2: %v", err)
+	}
+	if len(z.ownership) != 1 {
+		t.Errorf("ApplyOwnership called %d times, want exactly 1 (never retried)", len(z.ownership))
 	}
 }
