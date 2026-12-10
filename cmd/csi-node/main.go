@@ -40,7 +40,6 @@ func main() {
 		nvmeTransport    string
 		nvmePort         string
 		hostExecMode     string
-		hostRoot         string
 		nsenterPID       int
 		unmountTimeout   time.Duration
 		unmountForceLazy bool
@@ -50,8 +49,7 @@ func main() {
 	flag.StringVar(&nodeName, "node-name", os.Getenv("NODE_NAME"), "Node this plugin runs on (defaults to $NODE_NAME).")
 	flag.StringVar(&nvmeTransport, "nvme-transport", "tcp", "NVMe-oF transport used to connect to the storage node.")
 	flag.StringVar(&nvmePort, "nvme-port", "4420", "NVMe-oF service port on the storage node (must match the nvmeof controller).")
-	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run mount/nvme binaries: \"chroot\" (enter the host root at --host-root), \"nsenter\" (enter --nsenter-target-pid namespaces), or empty to run the in-image tools directly.")
-	flag.StringVar(&hostRoot, "host-root", "/host", "Container-visible mount of the host root filesystem (chroot mode).")
+	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run mount/nvme binaries: \"nsenter\" (enter --nsenter-target-pid namespaces) or empty to run the in-image tools directly.")
 	flag.IntVar(&nsenterPID, "nsenter-target-pid", 1, "Host PID whose namespaces are entered (nsenter mode).")
 	flag.DurationVar(&unmountTimeout, "unmount-timeout", 90*time.Second, "How long Unmount waits for a plain umount before giving up (or falling back, with --unmount-force-lazy-fallback). See docs/known-pitfalls.md class 16.")
 	flag.BoolVar(&unmountForceLazy, "unmount-force-lazy-fallback", false, "After a plain umount fails or times out, force a lazy unmount (umount -f -l) so NodeUnpublishVolume can't be blocked indefinitely by a dead NFS/NVMe-oF server. Opt-in: can detach a mount before outstanding I/O has drained. See docs/known-pitfalls.md class 16.")
@@ -75,7 +73,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	hostExec := zpool.HostExec{Mode: hostExecMode, HostRoot: hostRoot, TargetPID: nsenterPID}
+	hostExec := zpool.HostExec{Mode: hostExecMode, TargetPID: nsenterPID}
+	if err := hostExec.Validate(); err != nil {
+		setupLog.Error(err, "invalid --host-exec-mode")
+		os.Exit(1)
+	}
 	// Log the fully resolved mount/nvme host commands at debug (--zap-log-level=debug).
 	mounter := zfscsi.NewHostMounter(
 		hostExec.BuildRunner(zpool.LoggingRunner(nil, ctrl.Log.WithName("hostcmd"))),

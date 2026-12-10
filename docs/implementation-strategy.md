@@ -100,7 +100,7 @@ generic executor.
 
 ### Step 4 — `ZFS` interface + hostexec impl
 - Define `type ZFS interface { CreateDataset; CreateZvol; Destroy; Get; List }` in `internal/zpool` (or `internal/zfs`).
-- Implement over the existing `internal/zpool/hostexec.go` (chroot `/host` / nsenter).
+- Implement over the existing `internal/zpool/hostexec.go` (nsenter).
 - Verify: `make vet`, unit tests with a fake exec.
 
 ### Step 5 — Agent allocation reconciler (fold into discovery = `agent`)

@@ -210,10 +210,9 @@ in sync so CSI clients never route to a dead target:
   `status.baseMountPath` (`zfs get mountpoint`) and `status.health`
   (`ONLINE` / `DEGRADED` / `FAULTED` / `SUSPENDED`). Importing a pool on a new
   node automatically takes over its object.
-  By default it runs the **host's own** `zpool`/`zfs` (via `chroot /host`, which
-  Talos documents for the `siderolabs/zfs` extension) so the CLI can never drift
-  from the host ZFS kernel module. Switch to `nsenter` or the in-image tools via
-  `discovery.hostExec.*` in values.
+  By default it runs the **host's own** `zpool`/`zfs` (via `nsenter` into the
+  host's mount namespace) so the CLI can never drift from the host ZFS kernel
+  module. Switch to the in-image tools via `discovery.hostExec.*` in values.
 - **Tier 2 — `operator` (single Deployment):** watches core `Node` objects
   and, when a node goes `NotReady` (or vanishes), forcibly sets every `ZfsPool` it
   last served to `status.health: NODE_OFFLINE`. A completely dead node can't
@@ -406,8 +405,8 @@ Common values (see [charts/simple-zfs-csi/values.yaml](charts/simple-zfs-csi/val
 Every `zfs`/`zpool`/`mount`/`nvme` command the agents run against the host goes
 through a single runner, which logs each invocation — and its outcome (duration,
 trimmed output or error) — at debug verbosity. It logs the **fully resolved**
-command, including the `chroot /host` / `nsenter` prefix and version-matched host
-binary, e.g. `chroot /host /usr/sbin/zfs create tank/k8s/pvc-abc123`.
+command, including the `nsenter` prefix and version-matched host binary, e.g.
+`nsenter --target 1 --mount --uts --ipc --net -- /usr/local/sbin/zfs create tank/k8s/pvc-abc123`.
 
 Debug logging is off by default. Turn it on for all components:
 
@@ -476,7 +475,7 @@ specially:
 - **Storage nodes (exports + discovery):** must carry the
   `simple-zfs-csi.io/storage=true` label (see [Deploy](#deploy)).
   - **ZFS userland:** host `zpool`/`zfs` binaries (Talos `siderolabs/zfs`
-    extension). The discovery agent runs them via `chroot /host` and ships **no**
+    extension). The discovery agent runs them via `nsenter` and ships **no**
     ZFS tools of its own, so the CLI can never drift from the host kernel module.
   - **NFS:** `nfsd` + `sunrpc` kernel modules available on the host.
   - **NVMe-oF:** `nvmet` + `nvmet-tcp` kernel modules loaded; `configfs` mounted

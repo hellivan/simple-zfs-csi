@@ -11,6 +11,37 @@ in [runbooks.md](runbooks.md).
 
 ---
 
+## ADR-0045 — Remove the `chroot` host-exec mode; keep `nsenter` (and the mode switch)
+
+**Status:** Accepted (2026-12) · **Scope:** `internal/zpool/hostexec.go` (`HostExecChroot`, `HostExec.HostRoot` removed; `HostExec.Validate` added), the `--host-root` flag of `zpool-discovery`/`csi-node`/`zpool-scrub`, Helm `hostExec.hostRootPath` and the `host-root` volumes/mounts of the discovery, csi-node, toolbox and scrub templates, docs · **Supersedes** the "`chroot` stays available" consequence of ADR-0016 · **Builds on** ADR-0016, [known-pitfalls.md](known-pitfalls.md) class 15.
+
+### Context
+
+Host-exec had three modes: none (in-image tools), `chroot` and `nsenter`. ADR-0016 made `nsenter` the default because `chroot` cannot create host mounts on Talos, but kept `chroot` selectable for "non-Talos hosts / read-only use". In practice nothing used it: the only deployment is Talos on `nsenter`, and the chroot paths were untested beyond command-line construction.
+
+`chroot` was also a footgun: used with a mount-creating command (`zfs create`, `mount`, `mkfs`) on a host whose `/` is not a shared mount, it silently left datasets unmounted on the host and wrote data into the parent dataset (class 15). It cost code in three binaries, four chart templates (a `host-root` volume, a `Bidirectional` mount with a long justification, a `--host-root` arg and a toolbox wrapper branch) and a `hostRootPath` value in three components.
+
+The one realistic reason to keep it is an environment where `nsenter` is unavailable but a `/host` mount is allowed (for example a policy that forbids `hostPID` while still allowing a privileged hostPath mount). We know of no such environment; both modes need a privileged pod.
+
+### Decision
+
+1. **Remove the `chroot` mode and everything that exists only for it** (see Scope). On a mount-creating path it is unsafe on the only supported platform, and nothing uses it.
+2. **Keep the mode concept.** `HostExec.Mode` stays a switch (`""`/`none` and `nsenter` today) with a single place (`BuildRunner`) where a mechanism is added, so a future mode (including `chroot`, if a real environment needs it) is a local change rather than a redesign.
+3. **Fail fast on unsupported values.** `HostExec.Validate` is called at startup by every binary, and the chart rejects any `hostExec.mode` other than `nsenter` at render time (`simple-zfs-csi.hostExecMode`), with a message that names this ADR. Previously an unknown mode only failed on the first host command.
+
+### Alternatives considered
+
+- **Keep `chroot` as an unsupported escape hatch.** Rejected: it is untested, unsafe for mount-creating commands, and carries the largest share of the chart complexity.
+- **Remove the mode switch entirely and hard-code `nsenter`.** Rejected: the in-image (`none`) mode is a real, cheap option for custom images, and a switch is what makes re-adding a mode a small change.
+
+### Consequences
+
+- Rendered manifests are unchanged for default values; only unsupported `chroot` configurations now fail (at `helm template`/install time, or at startup for the binaries).
+- If `chroot` is ever needed again, recover it from git history together with the Bidirectional/rshared requirements in class 15; do not re-add it as a default.
+- ADR-0016 and class 15 remain as the rationale; their statements about `chroot` being selectable are superseded by this ADR.
+
+---
+
 ## ADR-0044 — Scrubs as CRDs: `ZfsPoolScrubJob` and `ZfsPoolScrubCronJob`
 
 **Status:** Accepted and implemented (2026-10) · **Scope:** two new CRDs, operator reconcilers (replace `ScrubReconciler`'s ConfigMap pool list), Helm `maintenance.scrub` rendering, RBAC · **Supersedes:** decisions 1 and 2 of ADR-0012 (the config-file pool list and the ConfigMap-driven CronJob reconciliation). Decisions 3 to 5 of ADR-0012 stand.
@@ -2084,7 +2115,7 @@ the `protocol` StorageClass parameter plays that same role here.
 
 ## ADR-0016 — Default `hostExec.mode` to `nsenter`; `chroot` cannot create host mounts on Talos
 
-**Status:** Accepted (2026-07-24) · **Scope:** Helm `values.yaml` defaults for `discovery.hostExec.mode`, `csiNode.hostExec.mode` and `toolbox.hostExec.mode` (`chroot` → `nsenter`), and the operational guidance in [known-pitfalls.md](known-pitfalls.md) class 15 · **Builds on** the `Runner` host-exec indirection (ADR-0003) and the host-exec observability/mode work (ADR-0013).
+**Status:** Accepted (2026-07-24); **the `chroot` mode it kept selectable was removed in [ADR-0045](#adr-0045--remove-the-chroot-host-exec-mode-keep-nsenter-and-the-mode-switch)** · **Scope:** Helm `values.yaml` defaults for `discovery.hostExec.mode`, `csiNode.hostExec.mode` and `toolbox.hostExec.mode` (`chroot` → `nsenter`), and the operational guidance in [known-pitfalls.md](known-pitfalls.md) class 15 · **Builds on** the `Runner` host-exec indirection (ADR-0003) and the host-exec observability/mode work (ADR-0013).
 
 ### Context
 
@@ -2214,7 +2245,7 @@ exactly once immediately after the dataset is created:
 
 5. **Executed on the host, without host binaries.** `CLI.ApplyOwnership` calls
    `chown(2)`/`chmod(2)` on the mountpoint under `CLI.HostFS` (`HostExec.FSRoot()`:
-   `/proc/<pid>/root` for nsenter, the host-root mount for chroot), so the change lands
+   `/proc/<pid>/root` for nsenter), so the change lands
    on the real mounted filesystem in the host mount namespace, not the container's.
    An earlier version ran `chown`/`chmod` through `HostExec.BuildRunner`, which needs
    the binaries on the host; minimal hosts such as Talos ship neither them nor

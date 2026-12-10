@@ -113,7 +113,7 @@ type ZFS interface {
 
 // CLI is the host-backed ZFS implementation. Run defaults to a real exec runner;
 // wrap it with HostExec.BuildRunner to redirect to the host's version-matched
-// zfs binary (chroot /host or nsenter).
+// zfs binary (nsenter).
 type CLI struct {
 	// Bin is the zfs binary, default "zfs" (resolved on PATH / by HostExec).
 	Bin string

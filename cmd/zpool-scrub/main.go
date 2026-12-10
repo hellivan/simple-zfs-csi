@@ -3,7 +3,7 @@
 // or the scan reported errors. It is launched by the operator-reconciled scrub
 // CronJob (see design-decisions ADR-0012) on the node currently hosting the
 // pool, and reuses the discovery plane's host-exec so it runs the host's own
-// version-matched zpool (chroot/nsenter), important on Talos.
+// version-matched zpool (nsenter), important on Talos.
 package main
 
 import (
@@ -21,14 +21,12 @@ func main() {
 		poolGUID     string
 		zpoolBin     string
 		hostExecMode string
-		hostRoot     string
 		nsenterPID   int
 		timeout      time.Duration
 	)
 	flag.StringVar(&poolGUID, "pool-guid", "", "GUID of the pool to scrub (required).")
 	flag.StringVar(&zpoolBin, "zpool-bin", "zpool", "zpool binary name/path (resolved on the host when host-exec is on).")
-	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run the host's zpool: \"chroot\", \"nsenter\", or empty for the in-image tool.")
-	flag.StringVar(&hostRoot, "host-root", "/host", "Container-visible mount of the host root filesystem (chroot mode).")
+	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run the host's zpool: \"nsenter\" or empty for the in-image tool.")
 	flag.IntVar(&nsenterPID, "nsenter-target-pid", 1, "Host PID whose namespaces are entered (nsenter mode).")
 	flag.DurationVar(&timeout, "timeout", 24*time.Hour, "Maximum time to wait for the scrub to complete.")
 	flag.Parse()
@@ -41,7 +39,12 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	run := zpool.HostExec{Mode: hostExecMode, HostRoot: hostRoot, TargetPID: nsenterPID}.BuildRunner(nil)
+	hostExec := zpool.HostExec{Mode: hostExecMode, TargetPID: nsenterPID}
+	if err := hostExec.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(2)
+	}
+	run := hostExec.BuildRunner(nil)
 
 	pool, err := zpool.PoolNameByGUID(ctx, run, zpoolBin, poolGUID)
 	if err != nil {

@@ -16,7 +16,7 @@ import (
 // design (e.g. the `zfs get` existence probe returning ErrNotExist before a
 // create); logging every failure at error level would be misleading noise.
 //
-// To capture the fully resolved host command — including any chroot/nsenter
+// To capture the fully resolved host command — including the nsenter
 // prefix and the version-matched host binary path that HostExec adds — pass a
 // LoggingRunner as the base to HostExec.BuildRunner:
 //

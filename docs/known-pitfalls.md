@@ -283,8 +283,8 @@ discovery/scrub agents even though the pool is healthy on the host.
 **kernel module** version. A bundled `zfsutils-linux` that drifts from the host
 module (Talos `siderolabs/zfs` extension) breaks.
 
-**Guard:** by default run the **host's own** binaries via `chroot /host` (or
-`nsenter`) so the CLI can never drift; the in-image tools are only a fallback and
+**Guard:** by default run the **host's own** binaries via `nsenter` so the CLI
+can never drift; the in-image tools are only a fallback and
 should track the host version. Configurable via `discovery.hostExec.*`. See
 `internal/zpool/hostexec.go`, the discovery DaemonSet, and
 [docs/zfs-utils-version.md](zfs-utils-version.md).
@@ -407,10 +407,10 @@ create.
 
 ## 15. chroot host-exec cannot create host mounts (no-go on Talos) — use `nsenter`
 
-**TL;DR:** `hostExec.mode` defaults to **`nsenter`** (ADR-0016). `chroot` is
-fine for **read-only** host commands (`zpool status`, `zfs list`, `zpool
-scrub`) but **cannot correctly create a mount that the host sees on Talos** —
-use it only where you understand the propagation requirements below.
+**TL;DR:** `hostExec.mode` is **`nsenter`** (ADR-0016). The `chroot` mode was
+**removed** in ADR-0045 because it cannot correctly create a mount that the host
+sees on Talos; this entry stays as the rationale, and as a checklist if a chroot
+(or similar) mode is ever re-added.
 
 **Symptom:** with `hostExec.mode: chroot`, dynamically provisioned datasets are
 invisible outside the pod that created them. Concretely: a newly provisioned
@@ -452,17 +452,15 @@ volume, no Bidirectional plumbing, and no whole-root rshare. All host-exec
 components (`discovery`, `csiNode`, `toolbox`; scrub follows `discovery.hostExec`)
 default to `nsenter`.
 
-**If you deliberately use `chroot`** (non-Talos host, or read-only tools):
+**If a chroot-style mode is ever re-added** (non-Talos host, or read-only tools):
 mount-*creating* components must mount `host-root` **`Bidirectional`** (rshared)
 and the host path must itself be `rshared` (verify `findmnt -o
 TARGET,PROPAGATION /` → `shared`; a Bidirectional mount of a non-shared path
 fails pod startup — fail-loud, better than the silent data bug). Pure
 receive/browse volumes (toolbox `datasetMountRoot`, nfs `pool` mount) stay
-`HostToContainer`. The Bidirectional `host-root` blocks in
-[discovery-daemonset.yaml](../charts/simple-zfs-csi/templates/discovery-daemonset.yaml),
-[csi-node-daemonset.yaml](../charts/simple-zfs-csi/templates/csi-node-daemonset.yaml)
-and [toolbox.yaml](../charts/simple-zfs-csi/templates/toolbox.yaml) exist for
-exactly this chroot-only path.
+`HostToContainer`. (The Bidirectional `host-root` volumes that used to exist in
+the discovery, csi-node, toolbox and scrub templates were exactly this
+chroot-only path; they were removed together with the mode.)
 
 **Not retroactive:** the ZfsDataset reconciler is idempotent-create, so switching
 an existing cluster to `nsenter` fixes **future** provisioning only. Datasets
@@ -470,9 +468,8 @@ already created under `chroot` stay unmounted until explicitly `zfs mount`-ed in
 the host namespace, and any data written into a parent while the child was
 unmounted is **shadowed** once the child mounts and must be reconciled by hand.
 
-**Rule of thumb for new components:** *use `nsenter`.* Reach for `chroot` only
-for read-only host tools, and then only with the Bidirectional/rshared caveats
-above. See [design-decisions.md](design-decisions.md) ADR-0016.
+**Rule of thumb for new components:** *use `nsenter`.* See
+[design-decisions.md](design-decisions.md) ADR-0016 and ADR-0045.
 
 ---
 
@@ -1224,7 +1221,7 @@ volume never needs `Bidirectional` and no `hostPID`/host-exec is required.
 `csiNode.hostExec.enabled: true` is a working alternative (it enters the
 host's mount namespace directly, so the source always resolves) but is
 strictly broader: it also adds `hostPID: true` and reroutes every other
-mount/nvme call through `chroot`/`nsenter`. See design-decisions.md ADR-0033.
+mount/nvme call through `nsenter`. See design-decisions.md ADR-0033.
 
 **Takeaway:** any new code path that bind-mounts a host path *outside* the
 paths a component's existing hostPath volumes already cover needs an explicit

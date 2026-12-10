@@ -27,8 +27,6 @@ var DefaultHostPathDirs = []string{
 const (
 	// HostExecNone runs the in-image tools directly (no host redirection).
 	HostExecNone = ""
-	// HostExecChroot enters the host root filesystem (mounted at HostRoot).
-	HostExecChroot = "chroot"
 	// HostExecNsenter enters the target PID's namespaces.
 	HostExecNsenter = "nsenter"
 )
@@ -39,11 +37,10 @@ const (
 // the binary and, if none is found, fall back to a clean-environment invocation
 // so the lookup never depends on the container's inherited PATH.
 type HostExec struct {
-	// Mode is HostExecNone, HostExecChroot or HostExecNsenter.
+	// Mode is HostExecNone or HostExecNsenter. Modes are deliberately a switch so
+	// another mechanism can be added later (a "chroot" mode was removed, see
+	// ADR-0045); Validate rejects anything not listed here.
 	Mode string
-	// HostRoot is the container-visible path where the host root filesystem is
-	// mounted (chroot mode), e.g. "/host". Defaults to "/host".
-	HostRoot string
 	// TargetPID is the host PID whose namespaces are entered (nsenter mode).
 	// Defaults to 1.
 	TargetPID int
@@ -55,23 +52,32 @@ type HostExec struct {
 // FSRoot returns the container-visible prefix of the host's live filesystem, for
 // operations done directly on host paths instead of through host binaries.
 // nsenter mode uses /proc/<pid>/root, which tracks the host mount namespace
-// (including datasets mounted after the pod started); chroot mode uses HostRoot.
-// It is empty when no host redirection is configured.
+// (including datasets mounted after the pod started). It is empty when no host
+// redirection is configured.
 func (h HostExec) FSRoot() string {
-	switch h.Mode {
-	case HostExecNsenter:
-		pid := h.TargetPID
-		if pid <= 0 {
-			pid = 1
-		}
-		return fmt.Sprintf("/proc/%d/root", pid)
-	case HostExecChroot:
-		if h.HostRoot == "" {
-			return "/host"
-		}
-		return h.HostRoot
+	if h.Mode == HostExecNsenter {
+		return fmt.Sprintf("/proc/%d/root", h.targetPID())
 	}
 	return ""
+}
+
+// Validate reports an unsupported Mode so a misconfiguration fails at startup
+// instead of on the first host command.
+func (h HostExec) Validate() error {
+	switch h.Mode {
+	case HostExecNone, "none", HostExecNsenter:
+		return nil
+	case "chroot":
+		return fmt.Errorf("host-exec mode %q was removed (see ADR-0045): use %q", h.Mode, HostExecNsenter)
+	}
+	return fmt.Errorf("unknown host-exec mode %q (want %q or empty)", h.Mode, HostExecNsenter)
+}
+
+func (h HostExec) targetPID() int {
+	if h.TargetPID <= 0 {
+		return 1
+	}
+	return h.TargetPID
 }
 
 // BuildRunner returns a Runner that redirects each zpool/zfs invocation to the
@@ -89,37 +95,18 @@ func (h HostExec) BuildRunner(base Runner) Runner {
 	if len(dirs) == 0 {
 		dirs = DefaultHostPathDirs
 	}
-	hostRoot := h.HostRoot
-	if hostRoot == "" {
-		hostRoot = "/host"
-	}
-	pid := h.TargetPID
-	if pid <= 0 {
-		pid = 1
-	}
+	pid := h.targetPID()
 	pathEnv := "PATH=" + strings.Join(dirs, ":")
 
 	// probeRoot is the container-visible prefix under which the host filesystem
 	// is readable, used only to test which candidate path holds the binary.
-	var probeRoot string
-	switch h.Mode {
-	case HostExecChroot:
-		probeRoot = hostRoot
-	case HostExecNsenter:
-		probeRoot = fmt.Sprintf("/proc/%d/root", pid)
-	}
+	probeRoot := h.FSRoot()
 
 	return func(ctx context.Context, name string, args ...string) (string, error) {
 		hostBin, found := resolveHostBinary(probeRoot, name, dirs)
 
 		var cmd []string
 		switch h.Mode {
-		case HostExecChroot:
-			if found {
-				cmd = append([]string{"chroot", hostRoot, hostBin}, args...)
-			} else {
-				cmd = append([]string{"chroot", hostRoot, "/usr/bin/env", "-i", pathEnv, name}, args...)
-			}
 		case HostExecNsenter:
 			pfx := []string{"nsenter", "--target", strconv.Itoa(pid), "--mount", "--uts", "--ipc", "--net", "--"}
 			if found {
@@ -137,7 +124,7 @@ func (h HostExec) BuildRunner(base Runner) Runner {
 // resolveHostBinary finds the in-host path of a binary. If name is already
 // absolute it is returned as-is when present under probeRoot. Otherwise each dir
 // is probed; the returned path is expressed relative to the host root (i.e. the
-// path as seen after entering the host context via chroot/nsenter).
+// path as seen after entering the host context via nsenter).
 func resolveHostBinary(probeRoot, name string, dirs []string) (string, bool) {
 	if strings.Contains(name, "/") {
 		if fileExists(path.Join(probeRoot, name)) {

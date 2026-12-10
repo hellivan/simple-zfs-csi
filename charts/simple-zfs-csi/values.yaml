@@ -10,7 +10,7 @@ fullnameOverride: ""
 driverName: simple-zfs-csi.io
 
 # -- Log level for all components. Set to `debug` to log every host command the
-# agents run (zfs/zpool/mount/nvme), including the fully resolved chroot/nsenter
+# agents run (zfs/zpool/mount/nvme), including the fully resolved nsenter
 # invocation, to hunt down provisioning failures. Empty keeps the component
 # default (info). Maps to `--zap-log-level`. Any component can override this with
 # its own `<component>.logLevel` (e.g. `discovery.logLevel: debug`).
@@ -163,27 +163,14 @@ discovery:
     # -- Enable running the host's zpool/zfs. Disable only with a custom image
     # that bundles matching ZFS userspace tools.
     enabled: true
-    # -- How to reach the host binaries: "nsenter" (default; enters the host
-    # mount namespace of targetPid, requires hostPID) or "chroot" (bind-mounts
-    # the host root at /host).
-    #
-    # WARNING: use "nsenter". "chroot" does NOT work correctly on Talos for this
-    # agent. discovery runs `zfs create`/`clone`, which AUTO-MOUNT the new
-    # dataset. chroot changes path resolution, not the mount namespace, so that
-    # mount is born inside the pod under /host and can only reach the host if the
-    # /host volume is Bidirectional AND host `/` is a SHARED mount. On Talos the
-    # kubelet only shares paths listed in machine.kubelet.extraMounts, and `/` is
-    # not (and cannot practically) be among them — so the created mount is
-    # trapped in the pod and lost on restart. Observed effect: every NFS PVC
-    # dataset ends up UNMOUNTED on the host and reads/writes land in the PARENT
-    # dataset. nsenter creates the mount directly in the host namespace under the
-    # already-shared pool path, so it propagates to the NFS pod and consumers.
-    # See docs/known-pitfalls.md class 15 and docs/design-decisions.md ADR-0016.
+    # -- Only "nsenter" is supported: it enters the host mount namespace of
+    # targetPid (requires hostPID), so mounts created by the host tools land
+    # directly on the host. A former "chroot" mode was removed because it cannot
+    # create host mounts on Talos; see docs/design-decisions.md ADR-0045 and
+    # ADR-0016. The mode stays a setting so another mechanism can be added.
     mode: nsenter
     # -- Host PID whose namespaces are entered in nsenter mode.
     targetPid: 1
-    # -- Host root path bind-mounted to /host in chroot mode.
-    hostRootPath: /
   # -- Log level override for this component (falls back to the global `logLevel`).
   logLevel: ""
   # -- Extra CLI args for the zpool-discovery binary.
@@ -413,23 +400,16 @@ csiNode:
   # default; enable on hosts (e.g. Talos) where mounts must run in the host
   # context.
   hostExec:
-    # -- Enable running the host's mount/nvme binaries via chroot/nsenter.
+    # -- Enable running the host's mount/nvme binaries via nsenter.
     enabled: false
-    # -- "nsenter" (default; enter targetPid namespaces) or "chroot" (bind-mount
-    # host root at /host).
-    #
-    # WARNING: use "nsenter". When host-exec is enabled the node mounter runs
-    # `mount`/`mkfs`, which CREATE mounts. Under chroot those mounts are born in
-    # the pod under /host and only reach the kubelet if /host is Bidirectional
-    # and host `/` is SHARED — which does not hold on Talos (see the discovery
-    # note above, known-pitfalls.md class 15, design-decisions.md ADR-0016). A
-    # consumer volume then comes up EMPTY. nsenter creates the mount on the host
-    # directly and needs no /host volume or shared-root.
+    # -- Only "nsenter" is supported: it enters the host mount namespace of
+    # targetPid (requires hostPID), so mounts created by the host tools land
+    # directly on the host. A former "chroot" mode was removed because it cannot
+    # create host mounts on Talos; see docs/design-decisions.md ADR-0045 and
+    # ADR-0016. The mode stays a setting so another mechanism can be added.
     mode: nsenter
     # -- Host PID whose namespaces are entered in nsenter mode.
     targetPid: 1
-    # -- Host root path bind-mounted to /host in chroot mode.
-    hostRootPath: /
   # -- Optional host directory bind-mounted into the csi-node container at the
   # -- SAME path, with HostToContainer propagation. This is what makes local
   # -- dataset bind-mount passthrough (ADR-0031 Phase 2) work WITHOUT enabling
@@ -450,7 +430,7 @@ csiNode:
   # -- Leave empty to disable (default). With this empty AND local dataset
   # -- passthrough in use, the bind-mount fails with "special device ... does
   # -- not exist" unless `hostExec.enabled: true` is set instead (which also
-  # -- reroutes every other mount/nvme call through chroot/nsenter — this value
+  # -- reroutes every other mount/nvme call through nsenter — this value
   # -- is the narrower, lower-privilege fix: it grants no `hostPID`, no host
   # -- process visibility, and changes nothing about NFS/NVMe-oF mounts).
   datasetMountRoot: ""
@@ -567,31 +547,18 @@ toolbox:
   # enabled unless you supply a custom image bundling matching ZFS userspace
   # tools (mirrors discovery.hostExec).
   hostExec:
-    # -- Enable running the host's ZFS tools via chroot/nsenter.
+    # -- Enable running the host's ZFS tools via nsenter.
     enabled: true
-    # -- "nsenter" (default; enter targetPid namespaces) or "chroot" (bind-mount
-    # host root at /host).
-    #
-    # WARNING: prefer "nsenter" — "chroot" cannot create host mounts on Talos
-    # (see discovery.hostExec.mode, known-pitfalls.md class 15, ADR-0016), so a
-    # `zfs mount`/`zfs create` run from a chroot toolbox will NOT affect the
-    # host. Trade-off: nsenter drops the `/host` browse volume (it exists only in
-    # chroot mode). To browse dataset mountpoints under nsenter, set
-    # `toolbox.datasetMountRoot` (below) or use `nsenter -t 1 -m -- ls ...`.
+    # -- Only "nsenter" is supported: it enters the host mount namespace of
+    # targetPid (requires hostPID), so mounts created by the host tools land
+    # directly on the host. A former "chroot" mode was removed because it cannot
+    # create host mounts on Talos; see docs/design-decisions.md ADR-0045 and
+    # ADR-0016. The mode stays a setting so another mechanism can be added.
     mode: nsenter
     # -- Host PID whose namespaces are entered in nsenter mode.
     targetPid: 1
-    # -- Host root path bind-mounted to /host in chroot mode. On Talos the
-    # -- kubelet runs in its own sandboxed mount namespace and does not see
-    # -- arbitrary host paths (incl. "/") without a matching
-    # -- machine.kubelet.extraMounts entry for this exact path — impractical
-    # -- to do for the whole root. Prefer hostExec.mode: nsenter on Talos: with
-    # -- hostPID it enters the host's mount namespace directly via
-    # -- /proc/1/ns/mnt, so it needs no hostPath volume and no Talos
-    # -- extraMounts at all.
-    hostRootPath: /
   # -- Optional host directory bind-mounted into the toolbox at the SAME path
-  # -- (unlike hostExec's /host chroot), with HostToContainer propagation, so
+  # -- with HostToContainer propagation, so
   # -- dataset mountpoints are directly browsable (`ls`, `du`, `rsync`, ...)
   # -- without the /host prefix. Becomes the hostPath `path` of the volume.
   # --

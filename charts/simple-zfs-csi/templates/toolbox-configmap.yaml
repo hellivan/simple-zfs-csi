@@ -18,11 +18,8 @@ data:
   {{ $bin }}: |
     #!/bin/sh
     {{- if $he.enabled }}
-    {{- if eq $he.mode "chroot" }}
-    exec chroot /host {{ $bin }} "$@"
-    {{- else }}
+    {{- $_ := include "simple-zfs-csi.hostExecMode" $he.mode }}
     exec nsenter -t {{ $he.targetPid }} -m -u -i -n -p {{ $bin }} "$@"
-    {{- end }}
     {{- else }}
     exec {{ $bin }} "$@"
     {{- end }}

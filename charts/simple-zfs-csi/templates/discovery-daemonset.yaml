@@ -54,12 +54,8 @@ spec:
             - --zpool-bin={{ .Values.discovery.zpoolBin }}
             - --zfs-bin={{ .Values.discovery.zfsBin }}
             {{- if .Values.discovery.hostExec.enabled }}
-            - --host-exec-mode={{ .Values.discovery.hostExec.mode }}
-            {{- if eq .Values.discovery.hostExec.mode "chroot" }}
-            - --host-root=/host
-            {{- else if eq .Values.discovery.hostExec.mode "nsenter" }}
+            - --host-exec-mode={{ include "simple-zfs-csi.hostExecMode" .Values.discovery.hostExec.mode }}
             - --nsenter-target-pid={{ .Values.discovery.hostExec.targetPid }}
-            {{- end }}
             {{- end }}
             - --metrics-bind-address=:{{ .Values.discovery.ports.metrics }}
             - --health-probe-bind-address=:{{ .Values.discovery.ports.health }}
@@ -103,28 +99,9 @@ spec:
             - name: dev
               mountPath: /dev
               mountPropagation: HostToContainer
-            {{- if and .Values.discovery.hostExec.enabled (eq .Values.discovery.hostExec.mode "chroot") }}
-            - name: host-root
-              mountPath: /host
-              # Bidirectional (NOT HostToContainer): the ZfsDataset/ZfsSnapshot
-              # reconcilers run `chroot /host zfs create|clone`, which AUTO-MOUNT
-              # the new dataset. chroot changes path resolution, not the mount
-              # namespace, so that mount is born inside this container under
-              # /host and must propagate OUT to the host peer group — otherwise
-              # the NFS DaemonSet (its `pool` mount is rslave) never sees it and
-              # `exportfs` fails. See known-pitfalls.md class 15. (nsenter mode
-              # needs no /host volume: the mount is created on the host directly.)
-              mountPropagation: Bidirectional
-            {{- end }}
       volumes:
         - name: dev
           hostPath:
             path: /dev
             type: Directory
-        {{- if and .Values.discovery.hostExec.enabled (eq .Values.discovery.hostExec.mode "chroot") }}
-        - name: host-root
-          hostPath:
-            path: {{ .Values.discovery.hostExec.hostRootPath }}
-            type: Directory
-        {{- end }}
 {{- end }}

@@ -27,14 +27,16 @@ Install `zfsutils-linux` in the discovery image and run it directly.
 
 ### 2. Host-exec: run the host's own version-matched binaries (implemented, default)
 Run the host's `zpool`/`zfs` from the privileged pod, so the CLI version always
-matches the kernel module. Two mechanisms, selected by `discovery.hostExec.*`:
-- **`chroot /host`** (default) — bind-mount the host root at `/host` and
-  `chroot` into it. This is the method the `siderolabs/zfs` extension documents.
-- **`nsenter`** — enter the host mount namespace of PID 1 (requires `hostPID`).
-  Works too, but is not the Talos-documented path.
+matches the kernel module. The mechanism is selected by `discovery.hostExec.*`:
+- **`nsenter`** (default, the only supported mode) — enter the host mount
+  namespace of PID 1 (requires `hostPID`). Mounts created by `zfs create` land
+  directly on the host (ADR-0016).
+- **`chroot /host`** was the original default (it is what the `siderolabs/zfs`
+  extension documents) and was **removed** in ADR-0045: it cannot create host
+  mounts on Talos. The mode is still a setting, so a mechanism can be re-added.
 
-Wiring: the controller takes `--host-command-prefix` (e.g. `chroot /host`), and
-`zpool`/`zfs` resolve on the host PATH. Set `discovery.hostExec.enabled=false` to
+Wiring: the agent takes `--host-exec-mode=nsenter`, and `zpool`/`zfs` resolve on
+the host PATH. Set `discovery.hostExec.enabled=false` to
 fall back to option 1.
 - **Pro:** zero version drift; no extra images.
 - **Con:** couples to host layout / Talos; needs a privileged pod.
@@ -65,8 +67,9 @@ Thread a `discovery.zfsUtilsVersion` build ARG into the Dockerfile
 
 ## Current default
 
-Option 2 (`chroot /host`) is the default because the Talos target ships
-version-matched host binaries and documents this exact access pattern. Option 3
+Option 2 (`nsenter`) is the default because the Talos target ships
+version-matched host binaries and nsenter reaches them in the host mount
+namespace. Option 3
 is the most portable long-term direction for non-Talos clusters.
 
 ## Prior art: how democratic-csi handles it
@@ -100,17 +103,18 @@ its source:
 
 Takeaways that apply to us:
 
-- **`chroot /host` is the right default** — it is precisely what democratic-csi
-  uses for ZFS. Our default matches.
+- democratic-csi uses `chroot /host` for ZFS, and this project did too at first.
+  We moved to `nsenter` (ADR-0016) and later removed `chroot` (ADR-0045): our
+  agents *create* mounts (`zfs create`), which `chroot` cannot make visible on the
+  host on Talos.
 - The wrapper's **path probe is now adopted** (`internal/zpool/hostexec.go`): the
   discovery agent probes `/usr/local/sbin` (Talos extension),
   `/run/current-system/sw/bin` (NixOS) and the standard dirs for `zpool`/`zfs`,
-  runs the resolved absolute path under `chroot`/`nsenter`, and falls back to
+  runs the resolved absolute path under `nsenter`, and falls back to
   `env -i PATH=...` so resolution never depends on the container's inherited
   `PATH`.
 - Talos has no SSH daemon, so the SSH route democratic-csi uses for remote hosts
-  is unavailable; `chroot` (or, for daemon-coupled tools, `nsenter`) is the
-  local-node equivalent.
+  is unavailable; `nsenter` is the local-node equivalent.
 
 
 

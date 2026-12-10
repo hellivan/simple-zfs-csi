@@ -54,12 +54,8 @@ data:
                     args:
                       - --zpool-bin={{ .Values.discovery.zpoolBin }}
                       {{- if .Values.discovery.hostExec.enabled }}
-                      - --host-exec-mode={{ .Values.discovery.hostExec.mode }}
-                      {{- if eq .Values.discovery.hostExec.mode "chroot" }}
-                      - --host-root=/host
-                      {{- else if eq .Values.discovery.hostExec.mode "nsenter" }}
+                      - --host-exec-mode={{ include "simple-zfs-csi.hostExecMode" .Values.discovery.hostExec.mode }}
                       - --nsenter-target-pid={{ .Values.discovery.hostExec.targetPid }}
-                      {{- end }}
                       {{- end }}
                       - --timeout={{ .Values.maintenance.scrub.defaults.timeout }}
                     securityContext:
@@ -72,24 +68,9 @@ data:
                       - name: dev
                         mountPath: /dev
                         mountPropagation: HostToContainer
-                      {{- if and .Values.discovery.hostExec.enabled (eq .Values.discovery.hostExec.mode "chroot") }}
-                      - name: host-root
-                        mountPath: /host
-                        # HostToContainer is correct here (unlike the discovery
-                        # DaemonSet): scrub only runs `zpool scrub`, which creates
-                        # NO mounts, so nothing needs to propagate out. See
-                        # known-pitfalls.md class 15.
-                        mountPropagation: HostToContainer
-                      {{- end }}
                 volumes:
                   - name: dev
                     hostPath:
                       path: /dev
                       type: Directory
-                  {{- if and .Values.discovery.hostExec.enabled (eq .Values.discovery.hostExec.mode "chroot") }}
-                  - name: host-root
-                    hostPath:
-                      path: {{ .Values.discovery.hostExec.hostRootPath }}
-                      type: Directory
-                  {{- end }}
 {{- end }}

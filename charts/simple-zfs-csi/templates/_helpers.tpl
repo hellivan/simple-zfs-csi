@@ -73,3 +73,14 @@ unset. Usage: {{ include "simple-zfs-csi.priorityClassName" (dict "root" . "comp
 {{- $comp := index $root.Values .component -}}
 {{- $comp.priorityClassName | default $root.Values.priorityClassName -}}
 {{- end -}}
+
+{{/*
+Validates a hostExec.mode value and returns it. Only "nsenter" is supported; the
+"chroot" mode was removed (ADR-0045), so reject it at render time.
+*/}}
+{{- define "simple-zfs-csi.hostExecMode" -}}
+{{- if ne . "nsenter" -}}
+{{- fail (printf "hostExec.mode %q is not supported: only \"nsenter\" is (the \"chroot\" mode was removed, see ADR-0045)" .) -}}
+{{- end -}}
+{{- . -}}
+{{- end -}}

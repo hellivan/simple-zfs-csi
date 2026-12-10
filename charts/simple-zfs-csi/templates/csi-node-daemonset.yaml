@@ -70,12 +70,8 @@ spec:
             - --unmount-timeout={{ .Values.csiNode.unmount.timeout }}
             - --unmount-force-lazy-fallback={{ .Values.csiNode.unmount.forceLazyFallback }}
             {{- if .Values.csiNode.hostExec.enabled }}
-            - --host-exec-mode={{ .Values.csiNode.hostExec.mode }}
-            {{- if eq .Values.csiNode.hostExec.mode "chroot" }}
-            - --host-root=/host
-            {{- else if eq .Values.csiNode.hostExec.mode "nsenter" }}
+            - --host-exec-mode={{ include "simple-zfs-csi.hostExecMode" .Values.csiNode.hostExec.mode }}
             - --nsenter-target-pid={{ .Values.csiNode.hostExec.targetPid }}
-            {{- end }}
             {{- end }}
             {{- with (.Values.csiNode.logLevel | default .Values.logLevel) }}
             - --zap-log-level={{ . }}
@@ -99,20 +95,6 @@ spec:
             - name: dev
               mountPath: /dev
               mountPropagation: HostToContainer
-            {{- if and .Values.csiNode.hostExec.enabled (eq .Values.csiNode.hostExec.mode "chroot") }}
-            - name: host-root
-              mountPath: /host
-              # Bidirectional (NOT HostToContainer): with host-exec on, the node
-              # mounter runs `chroot /host mount|mkfs`, so the NFS/block mount is
-              # created inside this container under /host (chroot keeps the same
-              # mount namespace) at the kubelet target path. It must propagate
-              # OUT to the host or kubelet never sees the staged/published mount
-              # and the consumer pod's volume is empty. See known-pitfalls.md
-              # class 15. (Default hostExec off: `mount` runs in-container onto
-              # pods-mount-dir, which is already Bidirectional; nsenter mode
-              # creates the mount on the host directly.)
-              mountPropagation: Bidirectional
-            {{- end }}
             {{- with .Values.csiNode.datasetMountRoot }}
             - name: dataset-mount-root
               mountPath: {{ . }}
@@ -159,12 +141,6 @@ spec:
           hostPath:
             path: /dev
             type: Directory
-        {{- if and .Values.csiNode.hostExec.enabled (eq .Values.csiNode.hostExec.mode "chroot") }}
-        - name: host-root
-          hostPath:
-            path: {{ .Values.csiNode.hostExec.hostRootPath }}
-            type: Directory
-        {{- end }}
         {{- with .Values.csiNode.datasetMountRoot }}
         - name: dataset-mount-root
           hostPath:

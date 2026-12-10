@@ -39,7 +39,6 @@ func main() {
 		zpoolBin     string
 		zfsBin       string
 		hostExecMode string
-		hostRoot     string
 		nsenterPID   int
 		interval     time.Duration
 	)
@@ -49,8 +48,7 @@ func main() {
 	flag.StringVar(&nodeIP, "node-ip", os.Getenv("NODE_IP"), "Routable node IP published to status.currentIP (defaults to $NODE_IP).")
 	flag.StringVar(&zpoolBin, "zpool-bin", "zpool", "zpool binary name/path (resolved on the host when host-exec is on).")
 	flag.StringVar(&zfsBin, "zfs-bin", "zfs", "zfs binary name/path (resolved on the host when host-exec is on).")
-	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run the host's own version-matched zpool/zfs: \"chroot\" (enter the host root at --host-root), \"nsenter\" (enter --nsenter-target-pid namespaces), or empty to run the in-image tools directly.")
-	flag.StringVar(&hostRoot, "host-root", "/host", "Container-visible mount of the host root filesystem (chroot mode).")
+	flag.StringVar(&hostExecMode, "host-exec-mode", "", "How to run the host's own version-matched zpool/zfs: \"nsenter\" (enter --nsenter-target-pid namespaces) or empty to run the in-image tools directly.")
 	flag.IntVar(&nsenterPID, "nsenter-target-pid", 1, "Host PID whose namespaces are entered (nsenter mode).")
 	flag.DurationVar(&interval, "poll-interval", 30*time.Second, "How often to re-discover local pools.")
 
@@ -81,11 +79,14 @@ func main() {
 
 	hostExec := zpool.HostExec{
 		Mode:      hostExecMode,
-		HostRoot:  hostRoot,
 		TargetPID: nsenterPID,
 	}
+	if err := hostExec.Validate(); err != nil {
+		setupLog.Error(err, "invalid --host-exec-mode")
+		os.Exit(1)
+	}
 	// Wrap the base runner so LoggingRunner sees the fully resolved host command
-	// (chroot/nsenter prefix + version-matched binary). Enable with
+	// (nsenter prefix + version-matched binary). Enable with
 	// --zap-log-level=debug to see every zfs/zpool invocation the agent runs.
 	hostRunner := hostExec.BuildRunner(zpool.LoggingRunner(nil, ctrl.Log.WithName("hostcmd")))
 	reporter := &controller.PoolReporter{
