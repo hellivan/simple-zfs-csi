@@ -52,6 +52,28 @@ type HostExec struct {
 	PathDirs []string
 }
 
+// FSRoot returns the container-visible prefix of the host's live filesystem, for
+// operations done directly on host paths instead of through host binaries.
+// nsenter mode uses /proc/<pid>/root, which tracks the host mount namespace
+// (including datasets mounted after the pod started); chroot mode uses HostRoot.
+// It is empty when no host redirection is configured.
+func (h HostExec) FSRoot() string {
+	switch h.Mode {
+	case HostExecNsenter:
+		pid := h.TargetPID
+		if pid <= 0 {
+			pid = 1
+		}
+		return fmt.Sprintf("/proc/%d/root", pid)
+	case HostExecChroot:
+		if h.HostRoot == "" {
+			return "/host"
+		}
+		return h.HostRoot
+	}
+	return ""
+}
+
 // BuildRunner returns a Runner that redirects each zpool/zfs invocation to the
 // host per the configured mode. base is the underlying exec runner (nil uses the
 // default). For HostExecNone it returns base unchanged.

@@ -2212,10 +2212,13 @@ exactly once immediately after the dataset is created:
    remaining free to re-chown files inside the share is never fought by the operator.
    A failure sets the dataset status to `OwnershipFailed` and requeues.
 
-5. **Executed on the host.** `CLI.ApplyOwnership` runs `chown`/`chmod` through the
-   same host runner (`HostExec.BuildRunner`) already used for `zfs`, so the ownership
-   change lands on the real mounted filesystem in the host mount namespace, not the
-   container's.
+5. **Executed on the host, without host binaries.** `CLI.ApplyOwnership` calls
+   `chown(2)`/`chmod(2)` on the mountpoint under `CLI.HostFS` (`HostExec.FSRoot()`:
+   `/proc/<pid>/root` for nsenter, the host-root mount for chroot), so the change lands
+   on the real mounted filesystem in the host mount namespace, not the container's.
+   An earlier version ran `chown`/`chmod` through `HostExec.BuildRunner`, which needs
+   the binaries on the host; minimal hosts such as Talos ship neither them nor
+   `/usr/bin/env`, so ownership was never applied there.
 
 Validation: `uid`/`gid` must parse as non-negative integers; `mode` must be a valid
 octal string (e.g. `0770`). Malformed values fail `CreateVolume` fast rather than

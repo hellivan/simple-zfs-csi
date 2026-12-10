@@ -108,7 +108,7 @@ func main() {
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		NodeName: nodeName,
-		ZFS:      &zpool.CLI{Bin: zfsBin, Run: hostRunner},
+		ZFS:      &zpool.CLI{Bin: zfsBin, Run: hostRunner, HostFS: hostExec.FSRoot()},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to set up ZfsDataset reconciler")
 		os.Exit(1)

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // ErrNotExist is returned (wrapped) by Get when the dataset or zvol does not
@@ -101,9 +104,10 @@ type ZFS interface {
 	List(ctx context.Context, kind DatasetKind) ([]Dataset, error)
 	// ApplyOwnership sets the POSIX owner/group (chown) and/or mode (chmod) of a
 	// filesystem dataset's mountpoint. uid/gid are applied when non-nil, mode when
-	// non-empty; an all-unset call is a no-op. It runs chown/chmod on the host
-	// through the same redirection as the zfs binary, so it operates on the real
-	// host mountpoint. Intended to be applied once, right after dataset creation.
+	// non-empty; an all-unset call is a no-op. It operates on the real host
+	// mountpoint through CLI.HostFS using syscalls, so it needs no chown/chmod
+	// binary on the host (minimal hosts such as Talos have none). Intended to be
+	// applied once, right after dataset creation.
 	ApplyOwnership(ctx context.Context, mountpoint string, uid, gid *int64, mode string) error
 }
 
@@ -115,6 +119,10 @@ type CLI struct {
 	Bin string
 	// Run executes commands; defaults to a real exec runner.
 	Run Runner
+	// HostFS is the container-visible prefix under which the host's live
+	// filesystem (including ZFS mounts) is reachable, e.g. "/proc/1/root"; see
+	// HostExec.FSRoot. Empty means host paths are used as-is (no host redirection).
+	HostFS string
 }
 
 // NewZFS returns a CLI using the given runner (nil uses a real exec runner).
@@ -142,40 +150,37 @@ func (z *CLI) exec(ctx context.Context, name string, args ...string) (string, er
 }
 
 // ApplyOwnership sets POSIX owner/group and/or mode on a filesystem dataset's
-// mountpoint via host chown/chmod. It is a no-op when uid, gid and mode are all
-// unset, so callers can pass through optional spec fields unconditionally.
-func (z *CLI) ApplyOwnership(ctx context.Context, mountpoint string, uid, gid *int64, mode string) error {
+// mountpoint. It is a no-op when uid, gid and mode are all unset, so callers can
+// pass through optional spec fields unconditionally. The change is made with
+// chown(2)/chmod(2) on mountpoint under HostFS rather than by running host
+// binaries: minimal hosts (e.g. Talos) ship neither chown/chmod nor /usr/bin/env.
+func (z *CLI) ApplyOwnership(_ context.Context, mountpoint string, uid, gid *int64, mode string) error {
 	if mountpoint == "" {
 		return fmt.Errorf("mountpoint is empty")
 	}
+	target := path.Join(z.HostFS, mountpoint)
 	if uid != nil || gid != nil {
-		spec := chownSpec(uid, gid)
-		if _, err := z.exec(ctx, "chown", spec, mountpoint); err != nil {
-			return fmt.Errorf("chown %s %s: %w", spec, mountpoint, err)
+		u, g := -1, -1 // -1 leaves that id unchanged
+		if uid != nil {
+			u = int(*uid)
+		}
+		if gid != nil {
+			g = int(*gid)
+		}
+		if err := os.Chown(target, u, g); err != nil {
+			return fmt.Errorf("chown %d:%d %s: %w", u, g, mountpoint, err)
 		}
 	}
 	if mode != "" {
-		if _, err := z.exec(ctx, "chmod", mode, mountpoint); err != nil {
+		m, err := strconv.ParseUint(mode, 8, 32)
+		if err != nil {
+			return fmt.Errorf("invalid octal mode %q: %w", mode, err)
+		}
+		if err := syscall.Chmod(target, uint32(m)); err != nil {
 			return fmt.Errorf("chmod %s %s: %w", mode, mountpoint, err)
 		}
 	}
 	return nil
-}
-
-// chownSpec renders a chown OWNER[:GROUP] argument from optional uid/gid:
-// "uid:gid" when both are set, "uid" for owner-only, ":gid" for group-only.
-func chownSpec(uid, gid *int64) string {
-	var u, g string
-	if uid != nil {
-		u = strconv.FormatInt(*uid, 10)
-	}
-	if gid != nil {
-		g = strconv.FormatInt(*gid, 10)
-	}
-	if g == "" {
-		return u
-	}
-	return u + ":" + g
 }
 
 // CreateDataset creates a filesystem dataset with optional properties.

@@ -3,6 +3,8 @@ package zpool
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -317,5 +319,45 @@ func TestDestroySnapshotDeferred_IdempotentAndStrict(t *testing.T) {
 	z = &CLI{Run: (&fakeRunner{err: errors.New("dataset is busy")}).run}
 	if err := z.DestroySnapshotDeferred(context.Background(), "tank/x@s"); err == nil {
 		t.Fatal("other errors must propagate")
+	}
+}
+
+func TestApplyOwnership_UsesHostFSWithoutHostBinaries(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "vol"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRunner{err: errors.New("no host binaries available")}
+	z := &CLI{Run: f.run, HostFS: root}
+
+	uid, gid := int64(os.Getuid()), int64(os.Getgid())
+	if err := z.ApplyOwnership(context.Background(), "/vol", &uid, &gid, "0770"); err != nil {
+		t.Fatalf("ApplyOwnership: %v", err)
+	}
+	if f.gotName != "" {
+		t.Errorf("ApplyOwnership ran a command (%q); must use syscalls only", f.gotName)
+	}
+	fi, err := os.Stat(filepath.Join(root, "vol"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o770 {
+		t.Errorf("mode = %o, want 770", got)
+	}
+}
+
+func TestApplyOwnership_ErrorsAndNoop(t *testing.T) {
+	z := &CLI{HostFS: t.TempDir()}
+	if err := z.ApplyOwnership(context.Background(), "", nil, nil, "0770"); err == nil {
+		t.Error("empty mountpoint: want error")
+	}
+	if err := z.ApplyOwnership(context.Background(), "/missing", nil, nil, ""); err != nil {
+		t.Errorf("all-unset must be a no-op, got %v", err)
+	}
+	if err := z.ApplyOwnership(context.Background(), "/missing", nil, nil, "0770"); err == nil {
+		t.Error("missing mountpoint: want error")
+	}
+	if err := z.ApplyOwnership(context.Background(), "/", nil, nil, "9"); err == nil {
+		t.Error("invalid octal mode: want error")
 	}
 }

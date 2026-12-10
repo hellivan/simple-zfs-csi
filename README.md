@@ -274,7 +274,7 @@ zvol); `volumeMode` (`Filesystem` vs `Block`) is orthogonal and resolved at the
 node. The only rejected combination is `Block` + `nfs`.
 
 `uid`/`gid`/`mode` seed the POSIX ownership and permission bits of an NFS
-dataset's root **once, at creation** (via `chown`/`chmod` on the host). They are
+dataset's root **once, at creation** (via `chown(2)`/`chmod(2)` on the host mountpoint, so no host binaries are needed). They are
 the RWX/NFS analogue of a pod's `securityContext.fsGroup`, which kubelet applies
 only to single-node block volumes and never to shared NFS exports. They are
 opt-in (unset leaves the ZFS default `root:root 0755`), overridable per-PVC via

@@ -1287,8 +1287,9 @@ automatically.
 ### `uid`/`gid`/`mode` are seeded once, not reconciled
 
 The `uid`/`gid`/`mode` parameters set an NFS/filesystem dataset's root ownership
-and permissions **once, right after the dataset is created** (via host
-`chown`/`chmod`). They are an initial seed, not an enforced invariant, so:
+and permissions **once, right after the dataset is created** (via
+`chown(2)`/`chmod(2)` on the host mountpoint). They are an initial seed, not an
+enforced invariant, so:
 
 - **Changing a StorageClass's `uid`/`gid`/`mode` does not re-`chown` existing
   datasets** — only datasets provisioned *after* the change pick up the new
