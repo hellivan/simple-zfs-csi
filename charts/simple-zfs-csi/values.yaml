@@ -303,6 +303,12 @@ csiController:
     image: registry.k8s.io/sig-storage/csi-snapshotter
     # -- csi-snapshotter image tag.
     tag: v8.5.0
+    # -- How long csi-snapshotter waits for a single CSI snapshot call
+    # -- (CreateSnapshot/CreateVolumeGroupSnapshot) before cancelling and
+    # -- retrying. Upstream defaults to 1m, shorter than
+    # -- `csiController.createTimeout`, so it would cancel snapshot waits the
+    # -- driver is still serving. Empty follows `csiController.createTimeout`.
+    timeout: ""
     # -- Extra args for csi-snapshotter.
     extraArgs: []
     # VolumeGroupSnapshot: snapshot several PVCs of ONE pool at the same

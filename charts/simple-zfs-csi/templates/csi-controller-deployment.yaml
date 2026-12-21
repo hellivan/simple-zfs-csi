@@ -148,6 +148,10 @@ spec:
             - --csi-address={{ .Values.csiController.socketDir }}/csi.sock
             - --leader-election
             - --leader-election-namespace=$(POD_NAMESPACE)
+            # Must be >= the driver's own wait (csiController.createTimeout), or the
+            # sidecar cancels and retries every snapshot wait instead of letting it
+            # finish. Upstream's default is 1m.
+            - --timeout={{ .Values.csiController.snapshotter.timeout | default .Values.csiController.createTimeout }}
             {{- if .Values.csiController.snapshotter.groupSnapshots.enabled }}
             - --feature-gates=CSIVolumeGroupSnapshot=true
             {{- end }}
