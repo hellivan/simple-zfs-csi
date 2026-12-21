@@ -1273,18 +1273,25 @@ no filter.
 with `cannot destroy ...: dataset is busy`. The same commands with
 `nsenter -t <sandboxd-pid> -m -p` work.
 
-**Root cause:** libzfs reads the mount table from `/proc/self/mounts`. In the
-Talos sandbox mount namespace, `/proc` is a procfs of the sandbox's **PID**
-namespace, stacked over the host one. A process that joined only the mount
-namespace is not in that PID namespace, so `/proc/self` there does not
-describe the caller, and libzfs works from the wrong mount table.
+**Root cause:** libzfs reads the mount table from `MNTTAB` =
+`/proc/self/mounts`. In the Talos sandbox mount namespace, `/proc` is a procfs
+of the sandbox's **PID** namespace, stacked over the host one. The kernel
+(`proc_self_get_link`) returns `ENOENT` for `/proc/self` when the caller has no
+PID in that procfs's namespace, so a process that joined only the mount
+namespace cannot open the mount table at all.
 
-**Guard:** the driver enters PID 1 (host `/proc`) and every host-exec pod runs
-with `hostPID: true`, so `/proc/self` resolves. `hostexec.go` passes no
-`--pid`; that is correct **only** because of `hostPID`. Do not target the
-sandboxd PID, do not drop `hostPID` from host-exec pods, and add `--pid` if the
-target ever changes. When debugging by hand inside the sandbox, always use
-`-m -p`. See [talos-mount-namespaces.md](talos-mount-namespaces.md) section 5.
+**Rule:** the caller must be in the PID namespace that the target mount
+namespace's `/proc` belongs to.
+
+**Guard:** every host-exec pod runs with `hostPID: true` and targets PID 1.
+That satisfies the rule in both Talos modes: with workload isolation off, PID 1
+is machined and both are in the host PID namespace; with isolation on, PID 1 is
+**sandboxd** (the pod joins containerd's sandbox PID namespace) and both are in
+the sandbox PID namespace. `hostexec.go` passes no `--pid`; that is correct
+**only** because of `hostPID`. Do not drop `hostPID` from host-exec pods, and
+add `--pid` if the target ever becomes a PID in another PID namespace. When
+debugging by hand from the host PID namespace, use `-m -p`. See
+[talos-mount-namespaces.md](talos-mount-namespaces.md) sections 4.1 and 5.
 
 ---
 

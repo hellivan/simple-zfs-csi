@@ -28,15 +28,18 @@ Install `zfsutils-linux` in the discovery image and run it directly.
 ### 2. Host-exec: run the host's own version-matched binaries (implemented, default)
 Run the host's `zpool`/`zfs` from the privileged pod, so the CLI version always
 matches the kernel module. The mechanism is selected by `discovery.hostExec.*`:
-- **`nsenter`** (default, the only supported mode) — enter the host mount
-  namespace of PID 1 (requires `hostPID`). Mounts created by `zfs create` land
-  directly on the host (ADR-0016).
+- **`nsenter`** (default, the only supported mode) — enter the namespaces of
+  PID 1 (`nsenter --target 1 --mount --uts --ipc --net`, requires `hostPID`).
+  Mounts created by `zfs create`/`clone` land directly on the host (ADR-0016).
+  Also works with Talos workload isolation (see
+  [talos-mount-namespaces.md](talos-mount-namespaces.md)).
 - **`chroot /host`** was the original default (it is what the `siderolabs/zfs`
   extension documents) and was **removed** in ADR-0045: it cannot create host
   mounts on Talos. The mode is still a setting, so a mechanism can be re-added.
 
-Wiring: the agent takes `--host-exec-mode=nsenter`, and `zpool`/`zfs` resolve on
-the host PATH. Set `discovery.hostExec.enabled=false` to
+Wiring: the agents take `--host-exec-mode=nsenter` plus `--nsenter-target-pid`.
+The binary is resolved by probing the host's candidate paths
+(`internal/zpool/hostexec.go`). Set `discovery.hostExec.enabled=false` to
 fall back to option 1.
 - **Pro:** zero version drift; no extra images.
 - **Con:** couples to host layout / Talos; needs a privileged pod.

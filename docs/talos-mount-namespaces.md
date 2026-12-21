@@ -59,13 +59,22 @@ host mount namespace (machined = PID 1)
 
   `machine.kubelet.extraMounts` are appended after these, unconditionally.
 - **pod hostPath volumes** are bind-mounted by containerd/runc when the
-  container is created, in **containerd's** mount namespace. The kubelet only
-  passes the path in the CRI request. So the source of a pod's hostPath is what
-  containerd sees, not what the kubelet container sees.
+  container is created, in **containerd's** mount namespace. So the source of a
+  pod's hostPath is what containerd sees. The kubelet is still involved:
+  before creating the container, `hostPathMounter.SetUp` → `checkType`
+  (`pkg/volume/hostpath/host_path.go`) checks the path's `type` in the
+  **kubelet's** mount namespace. All hostPaths in this chart are typed
+  (`Directory`, `DirectoryOrCreate`), so the path must also exist **inside the
+  kubelet container**. For `/var/mnt/...` the built-in bind provides that.
+  `DirectoryOrCreate` could not create a missing directory through that
+  read-only bind; harmless for paths that already exist, such as `/var/mnt` or
+  a pool mountpoint.
 - **Talos docs (v1.14, user volumes)**: volumes mounted at `/var/mnt/<name>` are
-  "automatically propagated into the kubelet container". The v1.12 volume
-  upgrade notes say `.machine.kubelet.extraMounts` "has no equivalent in the new
-  documents".
+  "automatically propagated into the kubelet container". Separately, the v1.14
+  upgrade guide (`upgrading-talos.mdx`, migration to the new multi-document
+  machine config) says `.machine.kubelet.extraMounts` "has no equivalent in the
+  new documents", i.e. the new config format cannot express `extraMounts` at
+  all. The v1.12/v1.13 docs still document `extraMounts` in the legacy format.
 
 ## 3. `extraMounts` for a pool under `/var/mnt` is redundant
 
@@ -81,7 +90,7 @@ What each consumer actually needs:
 
 | Consumer | Needs | Provided by |
 | --- | --- | --- |
-| kubelet container | see `/var/mnt/...` (read) | built-in `/var/mnt` `rslave,ro` |
+| kubelet container | see `/var/mnt/...` (read, and hostPath `type` check) | built-in `/var/mnt` `rslave,ro` |
 | NFS pod / toolbox / csi-node hostPath under `/var/mnt` | source resolvable + host→pod propagation | containerd's namespace (host or sandbox, all `shared`) + `HostToContainer` |
 | discovery / csi-node / toolbox host-exec | create mounts on the host | `nsenter -t 1 -m` (host namespace), no hostPath needed |
 | CSI publish (bind into pod volume dir) | new mount reaches pod | `/var/lib/kubelet` built-in `rshared` + chart `Bidirectional` `pods-mount-dir` |
@@ -91,8 +100,10 @@ None of these rows uses the extraMount. Nothing in the driver creates a mount
 host, so the built-in one-way (`rslave`) bind is enough.
 
 **When an extraMount is still needed:** a pool mounted **outside** the built-in
-kubelet binds (e.g. `/var/lib/tank` or `/tank`) and something that must see it
-**from inside the kubelet container**. Pools under `/var/mnt` do not need one.
+kubelet binds (e.g. `/var/lib/tank` or `/tank`) that a pod uses as a typed
+hostPath: the kubelet's `type` check (section 2) runs in the kubelet container
+and fails if the path is not visible there. Pools under `/var/mnt` do not need
+one.
 
 **Not re-tested:** removing the extraMount and rebooting. The prediction (no
 change in behavior) follows from the table above and the live double-mount
@@ -113,8 +124,21 @@ Talos v1.14.5:
   `workloadIsolation: true`. Changing it needs a reboot.
 - `sandboxd/runner.go`: `Cloneflags = CLONE_NEWPID | CLONE_NEWNS`. No new user,
   network, UTS or IPC namespace; no `chroot`/`pivot_root`.
+- `sandboxd/init.go`: sandboxd is **PID 1 inside the new PID namespace** and
+  forks the sandboxed service (CRI containerd) from there.
 - sandboxd runs even with isolation **off** (PID 172 on the test node); only CRI
   is not placed in it.
+
+**PID 1 changes with isolation.** `hostPID: true` means "do not create a new
+PID namespace": the pod joins the PID namespace of containerd, which with
+isolation **on** is the sandbox's. In such a pod, PID 1 is **sandboxd**, not
+machined, and `nsenter -t 1` enters sandboxd's namespaces. The Talos
+SecurityProfileConfig docs describe isolation as isolating the container plane
+"from `machined` (PID 1)", and the v1.14 release notes say the kubelet can no
+longer find `iscsid` "across the sandbox PID namespace boundary". The test node
+runs with isolation **off** (containerd in the host namespaces, sandboxd = PID
+172), so every live observation below of "PID 1" means machined; the isolation
+case is derived from source and docs.
 
 ### 4.2 Why mounts still propagate
 
@@ -138,7 +162,9 @@ Live test, under `spinning-archive/verify_zfs_functions` (destroyed afterwards):
 | file written through the mountpoint | stored in the **child** dataset, not the parent |
 | `zfs destroy` | succeeded; 0 leftover mounts in any namespace |
 
-So sandbox→host propagation works as well: the two namespaces are peers.
+So sandbox→host propagation works as well: the two namespaces are peers. This
+test is also the closest live stand-in for the isolation case: with isolation
+on, the driver's `nsenter -t 1` lands in exactly this namespace (section 4.1).
 
 **Not tested:** a full PVC lifecycle with isolation actually enabled (needs a
 reboot), and SELinux in `enforcing` mode (the node runs `permissive`; sandboxd
@@ -153,12 +179,22 @@ The driver images contain **no** ZFS userspace. They use the host's:
   `nsenter --target 1 --mount --uts --ipc --net -- <binary>`.
 - `toolbox`: ConfigMap wrapper scripts `nsenter -t <pid> -m -u -i -n -p zfs ...`.
 
-With isolation on, PID 1 is still machined in the **host** PID namespace, because
-the pods use `hostPID: true` and the sandbox's PID namespace is a child of it. So
-`nsenter -t 1` still enters the host namespaces, and the binaries come from the
-host root. Live: `/usr/local/sbin/zfs` has the same inode (513) and device (35)
-seen from PID 1 and from PID 172, and `zfs version` reports `zfs-2.4.4-1` /
-`zfs-kmod-2.4.4-1` in both.
+Which namespaces `nsenter -t 1` enters depends on isolation (section 4.1):
+
+- **Isolation off** (observed): PID 1 is machined, so the commands run in the
+  host namespaces.
+- **Isolation on** (derived, not observed): PID 1 is sandboxd, so the commands
+  run in the sandbox's mount namespace. This still works, for three reasons:
+  1. the sandbox and host mount namespaces are peers (section 4.2), so a mount
+     created there also appears on the host;
+  2. sandboxd does no `chroot`/`pivot_root`, so the sandbox sees the host's
+     root and the same `/usr/local/sbin/zfs`;
+  3. the caller is in sandboxd's PID namespace (`hostPID`), so `/proc/self`
+     resolves in the sandbox's `/proc` (section 5).
+
+Live (isolation off): `/usr/local/sbin/zfs` has the same inode (513) and
+device (35) seen from PID 1 and from PID 172, and `zfs version` reports
+`zfs-2.4.4-1` / `zfs-kmod-2.4.4-1` in both.
 
 ### 4.4 `/proc` in the sandbox, and what isolation actually protects
 
@@ -196,10 +232,12 @@ derived from kernel semantics, not tried live.
 
 Consequence: workload isolation separates **processes** (machined, its file
 descriptors and API socket) from **unprivileged** workloads. It does not
-separate filesystems, and it does not contain privileged pods; this driver's
-pods are privileged with `hostPID: true` and can reach the host anyway. That is
-also why the separate mount namespace barely differs from the host's: it exists
-mainly so the new PID namespace can have its own `/proc`.
+separate filesystems, and it does not contain privileged pods: with
+`CAP_SYS_ADMIN` a pod can remove the `/proc` overmount and reach host PIDs.
+`hostPID: true` alone no longer reaches the host with isolation on; it only
+gives the sandbox's PID namespace. That is also why the separate mount
+namespace barely differs from the host's: it exists mainly so the new PID
+namespace can have its own `/proc`.
 
 ## 5. Trap: entering the mount namespace without the PID namespace
 
@@ -209,15 +247,27 @@ the caller's PID namespace) made:
 - `zfs get mounted` report `no` for datasets that are mounted, and
 - `zfs destroy` fail with `dataset is busy`.
 
-libzfs reads `/proc/self/mounts`. In the sandbox mount namespace `/proc` is the
-sandbox's procfs (section 4.4); a process from outside that PID namespace has no
-entry there, so `/proc/self` does not resolve to the caller and libzfs sees the
-wrong mount table. Adding `-p` (`nsenter -t 172 -m -p`) fixed both.
+libzfs reads the mount table from `MNTTAB`, defined as `/proc/self/mounts`
+(`lib/libspl/include/os/linux/sys/mnttab.h`). In the sandbox mount namespace
+`/proc` is the sandbox's procfs (section 4.4). The kernel's
+`proc_self_get_link` (`fs/proc/self.c`) returns `-ENOENT` when the caller has
+no PID in that procfs's PID namespace. So a process from outside the sandbox
+PID namespace cannot open `/proc/self/mounts` at all: libzfs gets **no** mount
+table, not a wrong one. Adding `-p` (`nsenter -t 172 -m -p`) fixed both.
 
-The driver is safe today: it enters PID 1, whose `/proc` is the host procfs,
-and all host-exec pods run with `hostPID: true`, so `/proc/self` resolves.
+**The rule:** the caller must be in the PID namespace that the target mount
+namespace's `/proc` belongs to. The driver satisfies it in both modes, because
+host-exec pods run with `hostPID: true` and target PID 1:
+
+- isolation off: the caller and PID 1 (machined) share the host PID namespace,
+  and the host mount namespace's `/proc` is the host procfs;
+- isolation on: the caller and PID 1 (sandboxd) share the sandbox PID
+  namespace, and the sandbox mount namespace's `/proc` is the sandbox procfs.
+
 `hostexec.go` passes no `--pid`; that is correct only because of `hostPID`.
-Never target the sandboxd PID or drop `hostPID` from a host-exec pod. See
+Do not drop `hostPID` from a host-exec pod, and do not target a PID whose
+mount namespace's `/proc` belongs to a PID namespace the caller is not in
+(e.g. sandboxd's PID as seen from the host while isolation is off). See
 [known-pitfalls.md](known-pitfalls.md) class 25.
 
 ## 6. Why not `canmount=noauto` and mount on demand
@@ -252,7 +302,10 @@ dataset. Check it in discovery after create, in the NFS controller before
   `chroot`/`pivot_root` to sandboxd. Re-check section 9 after Talos upgrades.
 - Pools mounted outside `/var/mnt` (need an extraMount, section 3).
 - SELinux `enforcing` with isolation (untested).
-- Host-exec without `hostPID` or targeting a sandbox PID (section 5).
+- Host-exec without `hostPID`, or targeting a PID whose mount namespace's
+  `/proc` belongs to another PID namespace (section 5).
+- Workload isolation as a whole was only derived from source and docs plus the
+  sandbox-namespace test in section 4.2, not run end to end.
 
 ## 8. Relation to older docs
 
@@ -273,20 +326,24 @@ export TALOSCONFIG=... ; N=<node-ip>
 # (workloadIsolation: true) in the node's machine config
 talosctl -n $N get machineconfig -o yaml | grep -i workloadIsolation
 
-# PIDs: sandboxd, kubelet
+# PIDs: sandboxd, kubelet (host PID namespace)
 talosctl -n $N processes | grep -E 'sandboxd|kubelet'
 
-# from the toolbox (hostPID, privileged), compare peer groups host vs sandbox
-grep ' /var/mnt' /proc/1/mountinfo   | awk '{print $5, $7}' | sort > /tmp/h
-grep ' /var/mnt' /proc/<sandboxd>/mountinfo | awk '{print $5, $7}' | sort > /tmp/s
+# host mount table, always the host view (read by machined)
+talosctl -n $N read /proc/1/mountinfo | grep ' /var/mnt' | awk '{print $5, $7}' | sort > /tmp/h
+
+# sandbox mount table, from the toolbox (hostPID, privileged):
+#   isolation off: /proc/<sandboxd-host-pid>/mountinfo
+#   isolation on:  /proc/1/mountinfo  (PID 1 is sandboxd there)
+grep ' /var/mnt' /proc/<pid>/mountinfo | awk '{print $5, $7}' | sort > /tmp/s
 diff /tmp/h /tmp/s && echo identical
 
 # kubelet sees /var/mnt via the built-in bind (look for master:N)
 grep ' /var/mnt' /proc/<kubelet>/mountinfo | head
 
 # a dataset is really mounted (fstype zfs, source = dataset)
-awk '$5 == "/var/mnt/<pool>/<ds>"' /proc/1/mountinfo
+talosctl -n $N read /proc/1/mountinfo | awk '$5 == "/var/mnt/<pool>/<ds>"'
 ```
 
-When entering the sandbox by hand, always use both `-m` and `-p`
-(`nsenter -t <sandboxd> -m -p`), see section 5.
+When entering the sandbox by hand from the host PID namespace, always use both
+`-m` and `-p` (`nsenter -t <sandboxd> -m -p`), see section 5.

@@ -578,9 +578,10 @@ toolbox:
   # -- /var/mnt: Talos always binds /var/mnt into the kubelet, and hostPath
   # -- sources are resolved by containerd (host namespace, or the sandbox
   # -- namespace with workload isolation; both keep the host's shared peer
-  # -- groups), so datasets provisioned later propagate into the pod. Pools
-  # -- mounted outside /var/mnt may need one. See
-  # -- docs/talos-mount-namespaces.md and design-decisions.md ADR-0045.
+  # -- groups), so datasets provisioned later propagate into the pod. The kubelet
+  # -- only checks the typed hostPath in its own namespace, which /var/mnt
+  # -- satisfies. Pools mounted outside /var/mnt may need one. See
+  # -- docs/talos-mount-namespaces.md and design-decisions.md ADR-0046.
   # -- Leave empty to disable (default).
   datasetMountRoot: ""
   # -- Resource requests/limits.

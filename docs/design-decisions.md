@@ -63,27 +63,37 @@ Facts (Talos v1.14.5 source, Talos v1.14 docs, live node on 2026-11-02):
 - Talos always binds `/var/mnt` into the kubelet (`rbind,rslave,ro`). The live
   kubelet had every pool mount twice (built-in `master:N` and extraMount
   `shared:N`).
-- Pod hostPath sources are resolved by containerd/runc in containerd's mount
-  namespace, not the kubelet's.
+- Pod hostPath sources are bind-mounted by containerd/runc in containerd's
+  mount namespace. The kubelet only checks a typed hostPath's `type` in its own
+  namespace (`hostPathMounter.SetUp` → `checkType`); for `/var/mnt` that check
+  passes through the built-in bind.
 - Isolation runs CRI containerd (and through it the kubelet and all pods) in
   sandboxd's `CLONE_NEWNS|CLONE_NEWPID` namespace. That namespace is a copy of
   the host's with the same shared peer groups for all mounts except `/proc`.
   A `zfs create` inside the sandbox auto-mounted, was visible on the host, in
   the NFS pod, csi-node and kubelet, stored data in the child dataset, and was
   destroyed without leftovers.
-- ZFS binaries come from the host via `nsenter -t 1` (`hostPID: true`); same
-  binary inode and `zfs version` from host and sandbox.
+- sandboxd is PID 1 of the sandbox PID namespace. With isolation on, a
+  `hostPID: true` pod joins that namespace, so its PID 1 is **sandboxd**, not
+  machined, and `nsenter -t 1` enters the sandbox namespaces. The live node
+  runs with isolation off, so this case was derived from source and docs, not
+  observed.
+- ZFS binaries come from the host root (sandboxd does no `chroot`/`pivot_root`);
+  same binary inode and `zfs version` from host and sandbox.
 
 ### Decisions
 
 1. **No `extraMounts` for pools mounted under `/var/mnt`.** It is redundant with
-   the built-in bind. An extraMount is only needed for pools outside the
-   built-in kubelet binds, and only if something must see them from inside the
-   kubelet container.
-2. **Workload isolation is supported** without driver changes, as long as
-   host-exec targets PID 1 with `hostPID: true`.
-3. **`hostPID: true` is a hard requirement for host-exec.** Joining the sandbox
-   mount namespace without its PID namespace breaks libzfs (class 25).
+   the built-in bind. An extraMount is only needed for a pool outside the
+   built-in kubelet binds that is used as a typed hostPath (the kubelet's type
+   check runs inside the kubelet container).
+2. **Workload isolation is expected to work** without driver changes, as long as
+   host-exec targets PID 1 with `hostPID: true`: PID 1 is then sandboxd, whose
+   mount namespace is a peer of the host's, and the caller shares its PID
+   namespace. Not tested end to end.
+3. **`hostPID: true` is a hard requirement for host-exec.** The caller must be
+   in the PID namespace that the target mount namespace's `/proc` belongs to,
+   or libzfs cannot open `/proc/self/mounts` (class 25).
 4. **Keep ZFS automount; reject `canmount=noauto` + on-demand mounting.** Host
    and sandbox are mount peers, so mounting "in the sandbox" gains nothing;
    NFS exports need permanent mounts; `noauto` widens the window in which the
