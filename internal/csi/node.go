@@ -177,7 +177,7 @@ func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		isSingleNode := volCap.GetAccessMode().GetMode() == csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER ||
 			volCap.GetAccessMode().GetMode() == csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY
 		if isSingleNode && isLocalToPool(n.NodeID, pool) {
-			if err := n.publishLocalDataset(statusPath, targetPath, readOnly, mountFlags); err != nil {
+			if err := n.publishLocalDataset(ctx, statusPath, targetPath, readOnly, mountFlags); err != nil {
 				return nil, err
 			}
 		} else if err := n.publishNFS(pool, dataset, targetPath, readOnly, mountFlags); err != nil {
@@ -486,9 +486,14 @@ func (n *NodeServer) publishLocalZvol(ctx context.Context, volumeID, devicePath,
 // A SELinux context= override is baked into BindMountDir so the mount is safe
 // under both permissive and enforcing SELinux — NFS never carried per-file
 // labels; this gives the same single-label behaviour with no on-disk relabel.
-func (n *NodeServer) publishLocalDataset(sourcePath, targetPath string, readOnly bool, flags []string) error {
+func (n *NodeServer) publishLocalDataset(ctx context.Context, sourcePath, targetPath string, readOnly bool, flags []string) error {
 	if sourcePath == "" {
 		return status.Error(codes.FailedPrecondition, "dataset has no local mount path yet")
+	}
+	// Bind-mounting an unmounted dataset's directory would silently expose the
+	// parent dataset's storage to the pod.
+	if err := n.waitZFSMounted(ctx, sourcePath, localDeviceTimeout); err != nil {
+		return status.Errorf(codes.Unavailable, "dataset path %q is not a mounted ZFS filesystem on the host: %v (check `zfs get mounted,mountpoint` on the dataset)", sourcePath, err)
 	}
 	if err := n.Mounter.MakeDir(targetPath); err != nil {
 		return status.Errorf(codes.Internal, "create target %q: %v", targetPath, err)
@@ -594,5 +599,27 @@ func nodeRPCCapability(t csi.NodeServiceCapability_RPC_Type) *csi.NodeServiceCap
 		Type: &csi.NodeServiceCapability_Rpc{
 			Rpc: &csi.NodeServiceCapability_RPC{Type: t},
 		},
+	}
+}
+
+// waitZFSMounted polls until path is a ZFS mount on the host or timeout elapses.
+func (n *NodeServer) waitZFSMounted(ctx context.Context, path string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		ok, err := n.Mounter.IsHostZFSMount(path)
+		if err == nil && ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("not mounted after %s", timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(localDevicePoll):
+		}
 	}
 }

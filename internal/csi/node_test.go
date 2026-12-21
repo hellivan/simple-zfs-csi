@@ -48,6 +48,7 @@ type fakeMounter struct {
 	// target path from NodePublishVolume/kubelet).
 	volumeStats    map[string]VolumeStats
 	volumeStatsErr map[string]error
+	notZFS         map[string]bool
 }
 
 func newFakeMounter() *fakeMounter {
@@ -62,9 +63,10 @@ func newFakeMounter() *fakeMounter {
 	}
 }
 
-func (f *fakeMounter) IsMountPoint(path string) (bool, error) { return f.mounted[path], nil }
-func (f *fakeMounter) MakeDir(string) error                   { return nil }
-func (f *fakeMounter) MakeFile(string) error                  { return nil }
+func (f *fakeMounter) IsMountPoint(path string) (bool, error)   { return f.mounted[path], nil }
+func (f *fakeMounter) IsHostZFSMount(path string) (bool, error) { return !f.notZFS[path], nil }
+func (f *fakeMounter) MakeDir(string) error                     { return nil }
+func (f *fakeMounter) MakeFile(string) error                    { return nil }
 func (f *fakeMounter) RemovePath(path string) error {
 	f.removed = append(f.removed, path)
 	return nil
@@ -854,5 +856,31 @@ func TestWaitBlockDevice_MissingTimesOut(t *testing.T) {
 	err := waitBlockDevice(context.Background(), filepath.Join(t.TempDir(), "nope"), 50*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected error for missing device")
+	}
+}
+
+func TestPublishLocalDataset_NotMountedFailsWithoutBind(t *testing.T) {
+	m := newFakeMounter()
+	m.notZFS = map[string]bool{"/mnt/tank/ds": true}
+	ns := newNodeServer(t, m)
+	old := localDeviceTimeout
+	localDeviceTimeout = 20 * time.Millisecond
+	defer func() { localDeviceTimeout = old }()
+	err := ns.publishLocalDataset(context.Background(), "/mnt/tank/ds", "/target/ds", false, nil)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable (err=%v)", status.Code(err), err)
+	}
+	if len(m.dirMounts) != 0 {
+		t.Errorf("bind-mounted despite unmounted dataset: %v", m.dirMounts)
+	}
+}
+
+func TestZFSMountedAt(t *testing.T) {
+	mi := "36 25 0:30 / /var/mnt/tank/a rw - zfs tank/a rw\n37 25 0:31 / /var/mnt/tank/b rw - ext4 /dev/x rw\n"
+	if !zfsMountedAt(mi, "/var/mnt/tank/a") {
+		t.Error("zfs mount not detected")
+	}
+	if zfsMountedAt(mi, "/var/mnt/tank/b") || zfsMountedAt(mi, "/var/mnt/tank") {
+		t.Error("non-zfs or parent path reported as zfs mount")
 	}
 }

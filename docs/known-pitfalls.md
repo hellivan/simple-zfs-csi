@@ -1304,6 +1304,11 @@ to exist with a non-zero size and otherwise fails with `Unavailable` and an
 actionable message, before anything is formatted or mounted. Kubelet retries.
 The driver does not repair the node itself.
 
+The same guard exists for local filesystem datasets: before the bind mount,
+`publishLocalDataset` requires the source path to be a `zfs` mount in the host
+mount table (`/proc/1/mountinfo`). An unmounted dataset would otherwise expose
+the parent dataset's directory to the pod.
+
 ## Adjacent operational gotchas (not bugs, but frequently confusing)
 
 ### ZVOL vs filesystem sizing

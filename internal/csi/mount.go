@@ -37,6 +37,10 @@ type NodeMounter interface {
 	// IsMountPoint reports whether path is currently a mount point. A missing
 	// path is not a mount point and returns (false, nil).
 	IsMountPoint(path string) (bool, error)
+	// IsHostZFSMount reports whether path is a ZFS filesystem mounted in the
+	// host mount namespace. It guards local dataset passthrough: a dataset that
+	// is not mounted leaves path as a plain directory of the parent dataset.
+	IsHostZFSMount(path string) (bool, error)
 	// MakeDir creates a directory (and parents) to serve as a mount target.
 	MakeDir(path string) error
 	// MakeFile creates an empty file to serve as a bind-mount target for block
@@ -190,6 +194,40 @@ func (m *hostMounter) IsMountPoint(path string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// hostMountInfo is the host (PID 1) mount table; csi-node runs with hostPID.
+const hostMountInfo = "/proc/1/mountinfo"
+
+func (m *hostMounter) IsHostZFSMount(path string) (bool, error) {
+	data, err := os.ReadFile(hostMountInfo)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", hostMountInfo, err)
+	}
+	return zfsMountedAt(string(data), path), nil
+}
+
+// zfsMountedAt reports whether mountinfo lists a zfs filesystem mounted
+// exactly at path. Format: "<id> <parent> <maj:min> <root> <mountpoint> <opts>
+// [optional...] - <fstype> <source> <superopts>".
+func zfsMountedAt(mountinfo, path string) bool {
+	clean := filepath.Clean(path)
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\134`, `\`)
+	for _, line := range strings.Split(mountinfo, "\n") {
+		pre, post, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(pre)
+		g := strings.Fields(post)
+		if len(f) < 5 || len(g) < 1 {
+			continue
+		}
+		if unescape.Replace(f[4]) == clean && g[0] == "zfs" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *hostMounter) MakeDir(path string) error {
@@ -769,10 +807,9 @@ func parseNVMeListDevice(out []byte, nqn string) string {
 
 // localDeviceTimeout / localDevicePoll bound the wait for a local zvol device
 // node after pool import (ZFS creates minors asynchronously).
-const (
-	localDeviceTimeout = 30 * time.Second
-	localDevicePoll    = 500 * time.Millisecond
-)
+var localDeviceTimeout = 30 * time.Second
+
+const localDevicePoll = 500 * time.Millisecond
 
 // waitBlockDevice polls until device exists and reports a non-zero size, or
 // timeout elapses.
