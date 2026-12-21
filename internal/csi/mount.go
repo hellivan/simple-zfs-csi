@@ -766,3 +766,46 @@ func parseNVMeListDevice(out []byte, nqn string) string {
 	}
 	return ""
 }
+
+// localDeviceTimeout / localDevicePoll bound the wait for a local zvol device
+// node after pool import (ZFS creates minors asynchronously).
+const (
+	localDeviceTimeout = 30 * time.Second
+	localDevicePoll    = 500 * time.Millisecond
+)
+
+// waitBlockDevice polls until device exists and reports a non-zero size, or
+// timeout elapses.
+func waitBlockDevice(ctx context.Context, device string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := blockDeviceReady(device)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not ready after %s: %w", timeout, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(localDevicePoll):
+		}
+	}
+}
+
+func blockDeviceReady(device string) error {
+	f, err := os.Open(device)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	size, err := unix.IoctlGetInt(int(f.Fd()), unix.BLKGETSIZE64)
+	if err != nil {
+		return fmt.Errorf("get size: %w", err)
+	}
+	if size <= 0 {
+		return fmt.Errorf("device reports size %d", size)
+	}
+	return nil
+}

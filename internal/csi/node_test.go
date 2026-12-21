@@ -2,8 +2,11 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/go-logr/logr"
@@ -156,10 +159,11 @@ func remotePool(guid, ip, mountPath, poolName string) *storagev1alpha1.ZfsPool {
 
 func newNodeServer(t *testing.T, m NodeMounter, objs ...client.Object) *NodeServer {
 	return &NodeServer{
-		Client:  newTestClient(t, objs...),
-		Mounter: m,
-		NodeID:  "node-a",
-		Log:     logr.Discard(),
+		Client:          newTestClient(t, objs...),
+		Mounter:         m,
+		NodeID:          "node-a",
+		Log:             logr.Discard(),
+		WaitLocalDevice: func(context.Context, string, time.Duration) error { return nil },
 	}
 }
 func mountCap() *csi.VolumeCapability {
@@ -830,5 +834,25 @@ func TestNodeGetVolumeStats_RequiresVolumeIDAndPath(t *testing.T) {
 	}
 	if _, err := ns.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{VolumeId: "pvc-a"}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("missing volume path: err = %v, want InvalidArgument", err)
+	}
+}
+
+func TestPublishLocalZvol_MissingDeviceFailsWithoutMount(t *testing.T) {
+	m := newFakeMounter()
+	ns := newNodeServer(t, m)
+	ns.WaitLocalDevice = func(context.Context, string, time.Duration) error { return errors.New("no such file") }
+	err := ns.publishLocalZvol(context.Background(), "pvc-x", "/dev/zvol/tank/k8s/pvc-x", "/target/x", false, false, "ext4", nil)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable (err=%v)", status.Code(err), err)
+	}
+	if len(m.fsMounts) != 0 {
+		t.Errorf("mounted despite missing device: %v", m.fsMounts)
+	}
+}
+
+func TestWaitBlockDevice_MissingTimesOut(t *testing.T) {
+	err := waitBlockDevice(context.Background(), filepath.Join(t.TempDir(), "nope"), 50*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected error for missing device")
 	}
 }

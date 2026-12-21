@@ -1295,6 +1295,15 @@ debugging by hand from the host PID namespace, use `-m -p`. See
 
 ---
 
+## 26. A local zvol can lack its `/dev/zvol` node after pool import
+
+ZFS creates zvol minors asynchronously after import, and on one occasion a
+zvol never got a node at all (recovered by toggling `volmode` and then
+`zfs inherit volmode`). `publishLocalZvol` now waits up to 30s for the device
+to exist with a non-zero size and otherwise fails with `Unavailable` and an
+actionable message, before anything is formatted or mounted. Kubelet retries.
+The driver does not repair the node itself.
+
 ## Adjacent operational gotchas (not bugs, but frequently confusing)
 
 ### ZVOL vs filesystem sizing

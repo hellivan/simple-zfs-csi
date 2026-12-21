@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/go-logr/logr"
@@ -45,6 +46,9 @@ type NodeServer struct {
 	NVMeTransport string
 	NVMePort      string
 	Log           logr.Logger
+	// WaitLocalDevice blocks until a local zvol device node is present and
+	// sized. nil uses waitBlockDevice; overridable in tests.
+	WaitLocalDevice func(ctx context.Context, device string, timeout time.Duration) error
 }
 
 // NodeGetInfo returns the node identity. No topology is advertised.
@@ -439,6 +443,16 @@ func (n *NodeServer) publishNVMeoF(ctx context.Context, volumeID string, pool *s
 func (n *NodeServer) publishLocalZvol(ctx context.Context, volumeID, devicePath, targetPath string, block, readOnly bool, fsType string, flags []string) error {
 	if devicePath == "" {
 		return status.Errorf(codes.FailedPrecondition, "volume %q has no local device path yet", volumeID)
+	}
+
+	// After a pool import ZFS creates zvol device nodes asynchronously, and a
+	// node can be missing entirely. Never hand a missing device to mkfs/mount.
+	wait := n.WaitLocalDevice
+	if wait == nil {
+		wait = waitBlockDevice
+	}
+	if err := wait(ctx, devicePath, localDeviceTimeout); err != nil {
+		return status.Errorf(codes.Unavailable, "zvol device %q for volume %q is not available: %v (the zvol device node was not created by ZFS; check `ls /dev/zvol` and `zfs get volmode` on the dataset)", devicePath, volumeID, err)
 	}
 
 	if block {
