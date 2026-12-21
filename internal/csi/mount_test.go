@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -298,10 +299,11 @@ func TestHostMounterFormatAndMount(t *testing.T) {
 			run: func(ctx context.Context, name string, args ...string) (string, error) {
 				calls = append(calls, strings.Join(append([]string{name}, args...), " "))
 				if name == "blkid" {
-					return "", errors.New("exit status 2") // no signature -> empty
+					return "", fakeExitError(2) // no signature -> candidate for blank
 				}
 				return "", nil
 			},
+			deviceIsBlank: func(string) (bool, error) { return true, nil },
 		}
 		got, err := m.FormatAndMount("/dev/nvme1n1", "/mnt/x", "ext4", nil)
 		if err != nil {
@@ -312,7 +314,7 @@ func TestHostMounterFormatAndMount(t *testing.T) {
 		}
 		want := []string{
 			"blkid -o value -s TYPE /dev/nvme1n1",
-			"mkfs.ext4 -F /dev/nvme1n1",
+			"mkfs.ext4 /dev/nvme1n1",
 			"mount -t ext4 /dev/nvme1n1 /mnt/x",
 		}
 		if len(calls) != len(want) {
@@ -389,6 +391,66 @@ func TestHostMounterFormatAndMount(t *testing.T) {
 			t.Errorf("calls = %v, want %v (no mkfs, no mount attempt)", calls, want)
 		}
 	})
+}
+
+type fakeExitError int
+
+func (e fakeExitError) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+func (e fakeExitError) ExitCode() int { return int(e) }
+
+// TestHostMounterNeverFormatsUnlessProvenBlank guards the data-loss incident
+// where blkid failed on volumes holding data (zvol not ready after a reboot)
+// and the driver ran mkfs -F on them.
+func TestHostMounterNeverFormatsUnlessProvenBlank(t *testing.T) {
+	cases := []struct {
+		name  string
+		blkid error
+		blank func(string) (bool, error)
+	}{
+		{"blkid fails with a non-2 exit code", fakeExitError(1), func(string) (bool, error) { return true, nil }},
+		{"blkid fails without an exit code", errors.New("device busy"), func(string) (bool, error) { return true, nil }},
+		{"blkid exit 2 but device is not blank", fakeExitError(2), func(string) (bool, error) { return false, nil }},
+		{"blkid exit 2 but blank probe fails (size 0 / unreadable)", fakeExitError(2), func(string) (bool, error) { return false, errors.New("size 0") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			m := &hostMounter{
+				run: func(ctx context.Context, name string, args ...string) (string, error) {
+					calls = append(calls, name)
+					if name == "blkid" {
+						return "", tc.blkid
+					}
+					return "", nil
+				},
+				deviceIsBlank: tc.blank,
+			}
+			if _, err := m.FormatAndMount("/dev/x", "/mnt/x", "ext4", nil); err == nil {
+				t.Fatal("FormatAndMount() = nil, want refusal")
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "mkfs") || c == "mount" {
+					t.Errorf("ran %q, want no mkfs/mount", c)
+				}
+			}
+		})
+	}
+}
+
+func TestProbeDeviceBlank(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := probeDeviceBlank(filepath.Join(dir, "missing")); err == nil {
+		t.Error("missing device: want error")
+	}
+	f := filepath.Join(dir, "file")
+	if err := os.WriteFile(f, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file is not a block device, so the size ioctl must fail
+	// rather than be treated as blank.
+	if ok, err := probeDeviceBlank(f); ok || err == nil {
+		t.Errorf("non-block file: got (%v, %v), want (false, error)", ok, err)
+	}
 }
 
 func TestHostMounterVolumeStats(t *testing.T) {

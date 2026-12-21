@@ -3,7 +3,9 @@ package csi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,6 +125,9 @@ type hostMounter struct {
 	// lazy/MNT_DETACH) after a plain umount fails or times out. Opt-in: see
 	// HostMounterOptions.ForceLazyUnmount.
 	forceLazyUnmount bool
+	// deviceIsBlank reports whether device is provably empty (non-zero size and
+	// an all-zero leading region). nil uses probeDeviceBlank; overridable in tests.
+	deviceIsBlank func(device string) (bool, error)
 }
 
 // defaultUnmountTimeout is the production default for
@@ -231,15 +236,23 @@ func (m *hostMounter) FormatAndMount(device, target, fsType string, options []st
 		return "", err
 	}
 	if existing == "" {
-		mkfsArgs := []string{}
-		if fsType == "ext4" || fsType == "ext3" {
-			mkfsArgs = append(mkfsArgs, "-F")
+		// blkid reports "no signature" (exit 2) for a blank device but ALSO for
+		// a device that is not ready yet (e.g. a zvol right after a node reboot),
+		// which previously led to formatting volumes holding data. Only format
+		// after positively proving the device is blank.
+		blank := m.deviceIsBlank
+		if blank == nil {
+			blank = probeDeviceBlank
 		}
-		if fsType == "xfs" {
-			mkfsArgs = append(mkfsArgs, "-f")
+		ok, err := blank(device)
+		if err != nil {
+			return "", fmt.Errorf("refusing to format %s: cannot verify it is blank: %w", device, err)
 		}
-		mkfsArgs = append(mkfsArgs, device)
-		if _, err := m.run(context.Background(), "mkfs."+fsType, mkfsArgs...); err != nil {
+		if !ok {
+			return "", fmt.Errorf("refusing to format %s: blkid found no filesystem but the device is not blank (not ready or unknown signature)", device)
+		}
+		// No -F/-f: mkfs must itself refuse a device that carries a signature.
+		if _, err := m.run(context.Background(), "mkfs."+fsType, device); err != nil {
 			return "", fmt.Errorf("mkfs.%s %s: %w", fsType, device, err)
 		}
 	} else if existing != fsType {
@@ -484,10 +497,51 @@ func (m *hostMounter) ResizeFS(device, volumePath string) error {
 func (m *hostMounter) detectFS(device string) (string, error) {
 	out, err := m.run(context.Background(), "blkid", "-o", "value", "-s", "TYPE", device)
 	if err != nil {
-		// blkid exits 2 when no filesystem signature is found.
-		return "", nil
+		// Exit 2 means "nothing found" and is only a candidate for a blank
+		// device (the caller verifies). Anything else is a failure to probe and
+		// must never lead to a format.
+		var ee interface{ ExitCode() int }
+		if errors.As(err, &ee) && ee.ExitCode() == 2 {
+			return "", nil
+		}
+		return "", fmt.Errorf("blkid %s: %w", device, err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// blankProbeBytes is the leading region that must be all zero for a device to
+// count as blank; it covers partition tables and the common superblocks.
+const blankProbeBytes = 1 << 20
+
+// probeDeviceBlank reads the device itself: it must report a non-zero size and
+// its leading blankProbeBytes must all be zero.
+func probeDeviceBlank(device string) (bool, error) {
+	f, err := os.Open(device)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	size, err := unix.IoctlGetInt(int(f.Fd()), unix.BLKGETSIZE64)
+	if err != nil {
+		return false, fmt.Errorf("get size: %w", err)
+	}
+	if size <= 0 {
+		return false, fmt.Errorf("device reports size %d", size)
+	}
+	n := int64(blankProbeBytes)
+	if int64(size) < n {
+		n = int64(size)
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return false, fmt.Errorf("read: %w", err)
+	}
+	for _, b := range buf {
+		if b != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // VolumeStats reports capacity/inode usage for volumePath. A block volume's
